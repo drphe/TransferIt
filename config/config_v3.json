@@ -1,0 +1,19 @@
+{
+    "protocol": "WebDAV (HTTP)",
+    "server": "phe_pc.local",
+    "port": "8080",
+    "user": "admin",
+    "password": "123456",
+    "cert_file": "",
+    "key_file": "",
+    "logging_enabled": true,
+    "debug_mode": true,
+    "log_dir": "D:/OneDrive/GitHub/miniWebDav/config/logs",
+    "folders": [
+        {
+            "name": "music",
+            "path": "K:/Music",
+            "readonly": true
+        }
+    ]
+}
