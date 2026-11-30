@@ -32,6 +32,23 @@ struct Entry {
     size: u64,
 }
 
+fn is_hidden(name: &str, metadata: &fs::Metadata) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
 pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
     let Ok(items) = fs::read_dir(path) else {
         return StatusCode::FORBIDDEN.into_response();
@@ -47,6 +64,9 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
         let Ok(name) = item.file_name().into_string() else {
             continue;
         };
+        if is_hidden(&name, &meta) {
+            continue;
+        }
         entries.push(Entry {
             name,
             folder: meta.is_dir(),
@@ -125,9 +145,15 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
                     "<tr><td><a href=\"{href}\">{name}</a></td><td>{kind}</td><td>{size}</td></tr>"
                 );
             } else {
+                let icon = if entry.folder {
+                    "<span class=\"shelf-icon folder-icon\" aria-hidden=\"true\"></span>".to_owned()
+                } else {
+                    format!("<span class=\"shelf-icon book-icon\"><span>{kind}</span></span>")
+                };
+                let detail = if entry.folder { &kind } else { &size };
                 let _ = write!(
                     html,
-                    "<li><a href=\"{href}\"><span class=\"kind\">{kind}</span><strong>{name}</strong><small>{size}</small></a></li>"
+                    "<li><a href=\"{href}\"><span class=\"shelf\">{icon}</span><strong>{name}</strong><small>{detail}</small></a></li>"
                 );
             }
         }

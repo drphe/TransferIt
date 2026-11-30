@@ -1,6 +1,6 @@
 [package]
 name = "miniwebdav"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 
 [dependencies]
@@ -22,7 +22,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25", default-features = false, features = ["ico"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 winreg = "0.55"
 
 [build-dependencies]
