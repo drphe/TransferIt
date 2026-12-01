@@ -35,7 +35,7 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
     #[cfg(not(windows))]
     let _ = start_in_tray;
     eframe::run_native(
-        "MiniWebDAV",
+        "MiniTranfer",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
@@ -118,6 +118,7 @@ fn theme(ctx: &Context) {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Server,
+    Transfer,
     Shares,
     Logs,
 }
@@ -125,11 +126,18 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Server => "Máy chủ WebDAV",
+            Self::Server => "Kết nối",
+            Self::Transfer => "Truyền tệp",
             Self::Shares => "Thư mục chia sẻ",
             Self::Logs => "Nhật ký hoạt động",
         }
     }
+}
+
+struct TransferQr {
+    url: String,
+    ticket: crate::transfer::Ticket,
+    texture: egui::TextureHandle,
 }
 
 struct App {
@@ -138,6 +146,7 @@ struct App {
     local_name_edit: String,
     log: Log,
     server: Option<Server>,
+    transfer_qr: Option<TransferQr>,
     stopping: bool,
     dirty: bool,
     page: Page,
@@ -166,6 +175,7 @@ impl App {
             notice,
             log: Log::default(),
             server: None,
+            transfer_qr: None,
             stopping: false,
             dirty: false,
             page: Page::Server,
@@ -203,6 +213,10 @@ impl App {
         if let Some(server) = &self.server {
             server.stop();
             self.stopping = true;
+            self.transfer_qr = None;
+            if self.page == Page::Transfer {
+                self.page = Page::Server;
+            }
         } else {
             match Server::start(&self.config, &self.runtime, self.log.clone()) {
                 Ok(server) => {
@@ -228,6 +242,10 @@ impl App {
         if let Some(outcome) = outcome {
             self.server = None;
             self.stopping = false;
+            self.transfer_qr = None;
+            if self.page == Page::Transfer {
+                self.page = Page::Server;
+            }
             match outcome {
                 Ok(()) => self.log.add("Máy chủ đã dừng"),
                 Err(error) => self.report(error),
@@ -267,7 +285,7 @@ impl App {
             Ok(tray) => {
                 tray.set_sleep(self.config.prevent_sleep);
                 self.tray = Some(tray);
-                if autostart && !self.config.folders.is_empty() && self.notice.is_none() {
+                if autostart && !self.config.password.is_empty() && self.notice.is_none() {
                     self.toggle_server();
                     if let (Some(tray), Some(_)) = (&self.tray, &self.server) {
                         tray.hide();
@@ -501,6 +519,101 @@ impl App {
         });
     }
 
+    fn create_transfer_qr(&mut self, ctx: &Context) {
+        let result = (|| -> Result<TransferQr> {
+            let server = self.server.as_ref().context("Hãy kết nối máy chủ trước")?;
+            anyhow::ensure!(
+                self.config.lan,
+                "Hãy bật truy cập từ mạng LAN trong Kết nối"
+            );
+            let host = if self.config.https {
+                self.config
+                    .hostname()?
+                    .context("Chưa đặt tên máy cho HTTPS")?
+            } else {
+                server::local_ip()
+                    .context("Không tìm thấy địa chỉ IPv4 của máy tính")?
+                    .to_string()
+            };
+            let ticket = server.transfers.issue(&self.config.transfer_dir)?;
+            let url = format!("{}{}", self.url(&host).trim_end_matches('/'), ticket.path);
+            let qr = qrcode::QrCode::new(url.as_bytes())
+                .map_err(|_| anyhow::anyhow!("Không tạo được mã QR"))?;
+            let width = qr.width() + 8;
+            let mut image = egui::ColorImage::filled([width, width], Color32::WHITE);
+            for y in 0..qr.width() {
+                for x in 0..qr.width() {
+                    if qr[(x, y)] == qrcode::Color::Dark {
+                        image.pixels[(y + 4) * width + x + 4] = Color32::BLACK;
+                    }
+                }
+            }
+            let texture = ctx.load_texture("transfer-qr", image, egui::TextureOptions::NEAREST);
+            Ok(TransferQr {
+                url,
+                texture,
+                ticket,
+            })
+        })();
+        match result {
+            Ok(qr) => self.transfer_qr = Some(qr),
+            Err(error) => self.report(error),
+        }
+    }
+
+    fn transfer_page(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            if !self.config.lan {
+                ui.label("Bật truy cập từ mạng LAN trong Kết nối và khởi động lại máy chủ để dùng điện thoại.");
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(title("Thư mục lưu tệp", 17.0));
+                if ui.button("Chọn thư mục").pointer().clicked() {
+                    let mut picker = rfd::FileDialog::new();
+                    if self.config.transfer_dir.is_dir() {
+                        picker = picker.set_directory(&self.config.transfer_dir);
+                    }
+                    if let Some(directory) = picker.pick_folder() {
+                        if let Some(server) = &self.server {
+                            server.transfers.revoke();
+                        }
+                        self.transfer_qr = None;
+                        self.config.transfer_dir = directory;
+                        self.dirty = true;
+                        self.save();
+                        self.create_transfer_qr(ui.ctx());
+                    }
+                }
+            });
+            if self.config.transfer_dir.as_os_str().is_empty() {
+                ui.label(RichText::new("Chọn nơi lưu để tạo mã QR.").color(MUTED));
+                return;
+            }
+            ui.label(RichText::new(self.config.transfer_dir.display().to_string()).color(MUTED));
+            ui.separator();
+            if ui.button("Tạo mã QR mới").pointer().clicked() {
+                self.create_transfer_qr(ui.ctx());
+            }
+            if let Some(qr) = &self.transfer_qr {
+                if qr.ticket.expires <= std::time::Instant::now() {
+                    ui.label("Mã đã hết hạn. Bấm tạo mã QR mới để tiếp tục.");
+                    return;
+                }
+                ui.label("Quét bằng điện thoại cùng mạng Wi-Fi để chọn và gửi tệp.");
+                let side = (242.0 / qr.texture.size()[0] as f32).floor().max(1.0)
+                    * qr.texture.size()[0] as f32;
+                ui.image((qr.texture.id(), Vec2::splat(side)));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Mã có hiệu lực trong 10 phút.").color(MUTED));
+                    if ui.button("Sao chép liên kết").pointer().clicked() {
+                        ui.ctx().copy_text(qr.url.clone());
+                    }
+                });
+            }
+        });
+    }
+
     fn shares_page(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             ui.add_enabled_ui(self.server.is_none(), |ui| {
@@ -632,7 +745,7 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.label(title("M", 19.0).color(Color32::WHITE));
                         });
-                    ui.label(title("MiniWebDAV", 21.0));
+                    ui.label(title("MiniTranfer", 21.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (text, fill, color) = if self.stopping {
                             ("Đang dừng", PALE, BLUE)
@@ -660,7 +773,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(13, 20)),
             )
             .show(ctx, |ui| {
-                for page in [Page::Server, Page::Shares, Page::Logs] {
+                for page in [Page::Server, Page::Transfer, Page::Shares, Page::Logs] {
                     let selected = self.page == page;
                     let button = egui::Button::new(title(page.title(), 13.0).color(if selected {
                         BLUE
@@ -670,9 +783,18 @@ impl eframe::App for App {
                     .fill(if selected { PALE } else { Color32::WHITE })
                     .stroke(Stroke::NONE)
                     .min_size(Vec2::new(ui.available_width(), 38.0));
-                    if ui.add(button).pointer().clicked() {
+                    let enabled =
+                        page != Page::Transfer || (self.server.is_some() && !self.stopping);
+                    if ui.add_enabled(enabled, button).pointer().clicked() {
                         self.page = page;
                         self.notice = None;
+                        if page == Page::Transfer
+                            && self.config.lan
+                            && self.transfer_qr.is_none()
+                            && !self.config.transfer_dir.as_os_str().is_empty()
+                        {
+                            self.create_transfer_qr(ctx);
+                        }
                     }
                 }
             });
@@ -713,6 +835,7 @@ impl eframe::App for App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Server => self.server_page(ui),
+                        Page::Transfer => self.transfer_page(ui),
                         Page::Shares => self.shares_page(ui),
                         Page::Logs => self.logs_page(ui),
                     });

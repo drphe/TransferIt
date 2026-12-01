@@ -71,6 +71,7 @@ struct Service {
     credentials: Vec<u8>,
     log: Log,
     _virtual_root: tempfile::TempDir,
+    transfers: crate::transfer::Transfers,
 }
 
 pub fn is_link(info: &fs::Metadata) -> bool {
@@ -169,7 +170,12 @@ fn tree_has_no_links(root: &Path) -> std::io::Result<bool> {
 
 async fn serve(State(state): State<Arc<Service>>, request: Request) -> Response {
     let method = request.method().clone();
-    let uri = request.uri().path().to_owned();
+    let path = request.uri().path();
+    let uri = if path.starts_with(crate::transfer::PREFIX) {
+        crate::transfer::PREFIX.to_owned()
+    } else {
+        path.to_owned()
+    };
     let response = respond(&state, request).await;
     state.log.add(format_args!(
         "{method} {uri}   {}",
@@ -179,6 +185,17 @@ async fn serve(State(state): State<Arc<Service>>, request: Request) -> Response 
 }
 
 async fn respond(state: &Service, request: Request) -> Response {
+    if request.uri().path().starts_with("/.") {
+        if request.uri().path().starts_with(crate::transfer::PREFIX)
+            || request.uri().path() == crate::transfer::SCRIPT
+        {
+            return state
+                .transfers
+                .respond(request, &state.log)
+                .await
+                .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+        }
+    }
     let authenticated = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -200,6 +217,19 @@ async fn respond(state: &Service, request: Request) -> Response {
     let url = request.uri().path();
     if url == crate::library::SCRIPT_PATH && request.method() == "GET" {
         return crate::library::script();
+    }
+    if url == "/" && request.method() == "GET" {
+        let table = request
+            .uri()
+            .query()
+            .is_some_and(|query| query.split('&').any(|item| item == "view=table"));
+        return crate::library::landing(
+            state
+                .shares
+                .iter()
+                .map(|(name, share)| (name.as_str(), share.kind, share.readonly)),
+            table,
+        );
     }
     if url == "/" || (url == "*" && request.method() == "OPTIONS") {
         return state.root.handle(request).await.into_response();
@@ -374,6 +404,7 @@ pub struct Server {
     handle: Handle<SocketAddr>,
     mdns: Option<Mdns>,
     pub finished: mpsc::Receiver<Result<()>>,
+    pub transfers: crate::transfer::Transfers,
 }
 
 impl Drop for Server {
@@ -396,10 +427,6 @@ impl Server {
                 && !config.user.contains(':')
                 && !config.password.is_empty(),
             "Nhập tên đăng nhập (không có dấu :) và mật khẩu"
-        );
-        ensure!(
-            !config.folders.is_empty(),
-            "Thêm ít nhất một thư mục chia sẻ"
         );
         let virtual_root = tempfile::tempdir()?;
         let mut shares = BTreeMap::new();
@@ -470,7 +497,9 @@ impl Server {
             .autoindex(true)
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
+        let transfers = crate::transfer::Transfers::default();
         let state = Arc::new(Service {
+            transfers: transfers.clone(),
             root,
             shares,
             log: log.clone(),
@@ -505,6 +534,7 @@ impl Server {
             handle,
             mdns,
             finished,
+            transfers,
         })
     }
 
@@ -517,6 +547,7 @@ impl Server {
     }
 
     pub fn stop(&self) {
+        self.transfers.revoke();
         self.handle.graceful_shutdown(Some(Duration::from_secs(2)));
     }
 }

@@ -156,3 +156,26 @@ td:last-child { white-space: nowrap; }
 #search-status { min-height: 1.5em; margin: 0 0 16px; }
 .result-location { display: block; }
 .grid a:has(.result-location) { grid-template-rows: 112px auto auto 1fr; }
+
+.share-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(205px, 100%), 1fr));
+    gap: 14px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.share-grid a {
+    display: grid;
+    height: 100%;
+    gap: 6px;
+    padding: 23px 16px 18px;
+    border: 1px solid #dae3ef;
+    border-radius: 11px;
+    background: white;
+    color: inherit;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.share-grid .share-icon { display: block; position: relative; margin: 0 auto 8px; }
+.share-grid a:hover { border-color: #8baedd; background: #edf5ff; }

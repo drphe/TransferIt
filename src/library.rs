@@ -208,8 +208,8 @@ pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Respo
     };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · MiniWebDAV</title>
-<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">MiniWebDAV</a><span>Thư viện tài liệu</span></header><main>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · MiniTranfer</title>
+<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">MiniTranfer</a><span>Thư viện tài liệu</span></header><main>
 <nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
 <div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
 <a href="{table_url}"{table_selected}>Bảng</a></div></section>
@@ -324,4 +324,67 @@ fn format_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+pub fn landing<'a>(
+    shares: impl ExactSizeIterator<Item = (&'a str, crate::config::ShareKind, bool)>,
+    table: bool,
+) -> Response {
+    use crate::config::ShareKind;
+    let total = shares.len();
+    let grid_current = if table { "" } else { " aria-current=\"page\"" };
+    let table_current = if table { " aria-current=\"page\"" } else { "" };
+    let mut html = format!(
+        r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MiniTranfer · Thư mục chia sẻ</title>
+<style>{STYLE}</style></head><body><header><a href="/">MiniTranfer</a></header><main>
+<section class="toolbar"><div><h1>Thư mục chia sẻ</h1><p>{total} thư mục</p></div>
+<div class="views" aria-label="Chế độ hiển thị"><a href="/"{grid_current}>Lưới</a>
+<a href="/?view=table"{table_current}>Bảng</a></div></section>"#
+    );
+    if total == 0 {
+        html.push_str("<p class=\"empty\">Chưa có thư mục được chia sẻ.</p>");
+    } else {
+        if table {
+            html.push_str("<div class=\"table-wrap\"><table><thead><tr><th>Thư mục</th><th>Loại</th><th>Quyền</th></tr></thead><tbody>");
+        } else {
+            html.push_str("<ul class=\"share-grid\">");
+        }
+        for (name, kind, readonly) in shares {
+            let href = format!("/{}/", segment(name));
+            let name = escape(name);
+            let kind = match kind {
+                ShareKind::Media => "Media",
+                ShareKind::Document => "Thư viện tài liệu",
+            };
+            let access = if readonly {
+                "Chỉ đọc"
+            } else {
+                "Đọc và ghi"
+            };
+            if table {
+                let _ = write!(
+                    html,
+                    "<tr><td><a href=\"{href}\">{name}</a></td><td>{kind}</td><td>{access}</td></tr>"
+                );
+            } else {
+                let _ = write!(
+                    html,
+                    "<li><a href=\"{href}\"><span class=\"folder-icon share-icon\" aria-hidden=\"true\"></span><strong>{name}</strong><small>{kind} · {access}</small></a></li>"
+                );
+            }
+        }
+        html.push_str(if table {
+            "</tbody></table></div>"
+        } else {
+            "</ul>"
+        });
+    }
+    html.push_str("</main></body></html>");
+    ([
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
+        (header::CACHE_CONTROL, "private, no-store"),
+    ], html).into_response()
 }

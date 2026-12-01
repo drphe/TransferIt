@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truyền tệp · MiniTranfer</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #f3f7fc; color: #16263b; font: 16px/1.55 system-ui, sans-serif; }
+header { padding: 16px max(20px, calc((100vw - 510px) / 2)); background: white; border-bottom: 1px solid #dbe5f0; font-weight: 800; }
+main { max-width: 550px; margin: 24px auto; padding: 0 18px; }
+section { border: 1px solid #dbe5f0; border-radius: 16px; background: white; padding: 24px; }
+h1 { margin: 0 0 8px; font-size: 1.65rem; }
+p { margin: 0 0 16px; }
+label { display: block; font-weight: 700; margin-bottom: 7px; }
+input { width: 100%; font: inherit; color: inherit; }
+input::file-selector-button { padding: 10px 13px; border: 0; border-radius: 7px; background: #185cc4; color: white; font: inherit; cursor: pointer; }
+input:focus-visible { outline: 2px solid #185cc4; outline-offset: 4px; }
+progress { width: 100%; margin-top: 20px; accent-color: #185cc4; }
+#status { margin: 16px 0 0; overflow-wrap: anywhere; }
+#status[data-error] { color: #a22130; }
+</style>
+<script src="/.transfer.js" defer></script>
+</head>
+<body>
+<header>MiniTranfer</header>
+<main><section>
+<h1>Gửi tệp sang máy tính</h1>
+<p>Chọn một tệp tối đa 2 GB. Tệp sẽ được gửi ngay đến thư mục đã chọn trên máy tính.</p>
+<label for="send-file">Tệp cần gửi</label>
+<input id="send-file" type="file">
+<progress id="progress" max="100" value="0" hidden aria-label="Tiến độ truyền tệp"></progress>
+<p id="status" role="status" aria-live="polite"></p>
+</section></main>
+</body>
+</html>

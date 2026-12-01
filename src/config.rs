@@ -13,6 +13,7 @@ pub struct Config {
     pub user: String,
     pub password: String,
     pub cert_file: PathBuf,
+    pub transfer_dir: PathBuf,
     pub key_file: PathBuf,
     pub folders: Vec<Share>,
 }
@@ -56,6 +57,7 @@ impl Default for Config {
             user: "admin".into(),
             password: String::new(),
             cert_file: PathBuf::new(),
+            transfer_dir: PathBuf::new(),
             key_file: PathBuf::new(),
             folders: Vec::new(),
         }

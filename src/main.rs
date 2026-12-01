@@ -3,6 +3,7 @@
 mod config;
 mod library;
 mod server;
+mod transfer;
 #[cfg(windows)]
 mod tray;
 mod ui;
@@ -15,7 +16,7 @@ fn main() {
     if let Err(error) = run() {
         if cfg!(windows) {
             rfd::MessageDialog::new()
-                .set_title("MiniWebDAV")
+                .set_title("MiniTranfer")
                 .set_description(format!("{error:#}"))
                 .set_level(rfd::MessageLevel::Error)
                 .show();

@@ -182,7 +182,7 @@ fn notify(hwnd: HWND, state: &State, operation: u32) -> bool {
         hIcon: state.icon,
         ..Default::default()
     };
-    let tip = wide(&format!("MiniWebDAV — {status}"));
+    let tip = wide(&format!("MiniTranfer — {status}"));
     data.szTip[..tip.len()].copy_from_slice(&tip);
     unsafe { Shell_NotifyIconW(operation, &data) != 0 }
 }

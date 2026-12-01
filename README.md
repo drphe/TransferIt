@@ -1,12 +1,22 @@
-# MiniWebDAV (Rust)
+# MiniTranfer (Rust)
 
-MiniWebDAV là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV. Bản Rust Windows x64 build từ mã trong `src/` và dùng trực tiếp qua `MiniWebDAV-Rust-x64.exe`.
+MiniTranfer là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV. Bản Rust Windows x64 build từ mã trong `src/` và dùng trực tiếp qua `MiniTranfer-x64.exe`.
 
 ## Dùng chương trình
 
 1. Trong **Thư mục chia sẻ**, thêm thư mục và chọn **Tên URL**, **Kiểu** và quyền **Chỉ đọc**.
-2. Trong **Máy chủ WebDAV**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
+2. Trong **Kết nối**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
 3. Dùng **Sao chép URL** để lấy địa chỉ máy chủ. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
+
+### Truyền tệp từ điện thoại
+
+1. Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** rồi khởi động máy chủ.
+2. Mở **Truyền tệp** ngay dưới **Kết nối** và chọn thư mục lưu trên máy tính. Ứng dụng nhớ thư mục đã chọn cho lần sau.
+3. Dùng điện thoại cùng mạng Wi-Fi quét mã QR, sau đó chọn tệp trên trang web. Tệp được gửi ngay.
+
+Mã QR có hiệu lực trong 10 phút và chỉ cấp quyền gửi tệp vào thư mục đã chọn. Mỗi lần gửi nhận một tệp tối đa 2 GB. Tệp trùng tên được giữ nguyên. Đổi thư mục, tạo mã mới hoặc dừng máy chủ sẽ hủy mã cũ. Có thể chạy chỉ để nhận tệp dù chưa chia sẻ thư mục nào.
+
+Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lưới** hoặc **Bảng**. Bấm tên thư mục để truy cập Media hoặc thư viện Document.
 
 ### Kiểu chia sẻ
 
