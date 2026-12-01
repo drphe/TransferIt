@@ -2,9 +2,52 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use std::{fmt::Write, fs, path::Path};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const STYLE: &str = include_str!("library.css");
+pub const SCRIPT_PATH: &str = "/.miniwebdav-library.js";
+const MAX_MATCHES: usize = 200;
+const MAX_SCANNED_ENTRIES: usize = 50_000;
+
+#[derive(Default)]
+pub struct Options {
+    table: bool,
+    query: String,
+}
+
+impl Options {
+    pub fn parse(raw: &str) -> Self {
+        let mut options = Self::default();
+        for (key, value) in form_urlencoded::parse(raw.as_bytes()) {
+            match key.as_ref() {
+                "view" => options.table = value == "table",
+                "q" => options.query = value.trim().chars().take(120).collect(),
+                _ => {}
+            }
+        }
+        options
+    }
+}
+
+pub fn script() -> Response {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        include_str!("library.js"),
+    )
+        .into_response()
+}
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -27,15 +70,13 @@ fn segment(name: &str) -> String {
 }
 
 struct Entry {
+    path: PathBuf,
     name: String,
     folder: bool,
     size: u64,
 }
 
-fn is_hidden(name: &str, metadata: &fs::Metadata) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
+fn is_hidden(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -49,30 +90,77 @@ fn is_hidden(name: &str, metadata: &fs::Metadata) -> bool {
     }
 }
 
-pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
-    let Ok(items) = fs::read_dir(path) else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
+fn normalize(text: &str) -> String {
+    text.nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .flat_map(char::to_lowercase)
+        .map(|ch| if ch == 'đ' { 'd' } else { ch })
+        .collect()
+}
+
+fn collect(start: &Path, terms: &[&str]) -> std::io::Result<(Vec<Entry>, bool)> {
+    let mut stack = vec![fs::read_dir(start)?];
     let mut entries = Vec::new();
-    for item in items.flatten() {
-        let Ok(meta) = fs::symlink_metadata(item.path()) else {
+    let mut scanned = 0;
+    while let Some(directory) = stack.last_mut() {
+        let Some(item) = directory.next() else {
+            stack.pop();
             continue;
         };
-        if crate::server::is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
-            continue;
+        if !terms.is_empty() {
+            scanned += 1;
+            if scanned > MAX_SCANNED_ENTRIES {
+                return Ok((entries, true));
+            }
         }
+        let Ok(item) = item else {
+            continue;
+        };
         let Ok(name) = item.file_name().into_string() else {
             continue;
         };
-        if is_hidden(&name, &meta) {
+        if name.starts_with('.') {
             continue;
         }
-        entries.push(Entry {
-            name,
-            folder: meta.is_dir(),
-            size: meta.len(),
-        });
+        let path = item.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_hidden(&meta) || crate::server::is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+            continue;
+        }
+        if !terms.is_empty() && meta.is_dir() {
+            if let Ok(child) = fs::read_dir(&path) {
+                stack.push(child);
+            }
+        }
+        let matches = terms.is_empty() || {
+            let haystack = normalize(&name);
+            terms.iter().all(|term| haystack.contains(term))
+        };
+        if matches {
+            if !terms.is_empty() && entries.len() == MAX_MATCHES {
+                return Ok((entries, true));
+            }
+            entries.push(Entry {
+                path,
+                name,
+                folder: meta.is_dir(),
+                size: meta.len(),
+            });
+        }
     }
+    Ok((entries, false))
+}
+
+pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Response {
+    let table = options.table;
+    let normalized = normalize(&options.query);
+    let terms: Vec<&str> = normalized.split_whitespace().collect();
+    let searching = !terms.is_empty();
+    let Ok((mut entries, limited)) = collect(if searching { base } else { path }, &terms) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
     let Ok(relative) = path.strip_prefix(base) else {
         return StatusCode::FORBIDDEN.into_response();
@@ -96,16 +184,46 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
     let grid_selected = if table { "" } else { " aria-current=\"page\"" };
     let table_selected = if table { " aria-current=\"page\"" } else { "" };
     let total = entries.len();
+    let query = escape(&options.query);
+    let (grid_url, table_url) = if searching {
+        let encoded = segment(&options.query);
+        (
+            format!("{url}?q={encoded}"),
+            format!("{url}?view=table&amp;q={encoded}"),
+        )
+    } else {
+        (url.clone(), format!("{url}?view=table"))
+    };
+    let table_field = if table {
+        r#"<input type="hidden" name="view" value="table">"#
+    } else {
+        ""
+    };
+    let count = if limited {
+        format!("{total} kết quả đã tìm thấy. Hãy nhập cụ thể hơn để thu hẹp tìm kiếm.")
+    } else if searching {
+        format!("{total} kết quả")
+    } else {
+        format!("{total} mục")
+    };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · MiniWebDAV</title>
-<style>{STYLE}</style></head><body><header><a href="/">MiniWebDAV</a><span>Thư viện tài liệu</span></header><main>
-<nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><div><h1>{title}</h1><p>{total} mục</p></div>
-<div class="views" aria-label="Chế độ hiển thị"><a href="{url}"{grid_selected}>Lưới</a>
-<a href="{url}?view=table"{table_selected}>Bảng</a></div></section>"#
+<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">MiniWebDAV</a><span>Thư viện tài liệu</span></header><main>
+<nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
+<div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
+<a href="{table_url}"{table_selected}>Bảng</a></div></section>
+<form class="search" action="{url}" role="search">{table_field}
+<label for="library-query">Tìm trong thư viện</label>
+<input id="library-query" type="search" name="q" value="{query}" maxlength="120" autocomplete="off" placeholder="Tên sách, tài liệu hoặc thư mục">
+</form><p id="search-status" aria-live="polite">{count}</p><div id="library-results">"#
     );
     if entries.is_empty() {
-        html.push_str("<p class=\"empty\">Thư mục này chưa có tài liệu.</p>");
+        html.push_str(if searching {
+            "<p class=\"empty\">Không tìm thấy mục phù hợp.</p>"
+        } else {
+            "<p class=\"empty\">Thư mục này chưa có tài liệu.</p>"
+        });
     } else {
         if table {
             html.push_str("<div class=\"table-wrap\"><table><thead><tr><th>Tên</th><th>Loại</th><th>Kích thước</th></tr></thead><tbody>");
@@ -113,15 +231,36 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
             html.push_str("<ul class=\"grid\">");
         }
         for entry in entries {
-            let href = format!(
-                "{url}{}{}",
-                segment(&entry.name),
-                if entry.folder {
-                    if table { "/?view=table" } else { "/" }
-                } else {
-                    ""
+            let Ok(relative) = entry.path.strip_prefix(base) else {
+                continue;
+            };
+            let mut href = format!("/{share}/");
+            for (index, component) in relative.iter().enumerate() {
+                if index > 0 {
+                    href.push('/');
                 }
-            );
+                href.push_str(&segment(&component.to_string_lossy()));
+            }
+            if entry.folder {
+                href.push('/');
+                href.push_str(view_query);
+            }
+            let location = searching
+                .then(|| relative.parent())
+                .flatten()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(|parent| {
+                    let folder = parent
+                        .iter()
+                        .map(|name| name.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    format!(
+                        "<small class=\"result-location\">{}</small>",
+                        escape(&folder)
+                    )
+                })
+                .unwrap_or_default();
             let kind = if entry.folder {
                 "Thư mục".to_owned()
             } else {
@@ -142,7 +281,7 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
             if table {
                 let _ = write!(
                     html,
-                    "<tr><td><a href=\"{href}\">{name}</a></td><td>{kind}</td><td>{size}</td></tr>"
+                    "<tr><td><a href=\"{href}\">{name}</a>{location}</td><td>{kind}</td><td>{size}</td></tr>"
                 );
             } else {
                 let icon = if entry.folder {
@@ -153,7 +292,7 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
                 let detail = if entry.folder { &kind } else { &size };
                 let _ = write!(
                     html,
-                    "<li><a href=\"{href}\"><span class=\"shelf\">{icon}</span><strong>{name}</strong><small>{detail}</small></a></li>"
+                    "<li><a href=\"{href}\"><span class=\"shelf\">{icon}</span><strong>{name}</strong><small>{detail}</small>{location}</a></li>"
                 );
             }
         }
@@ -163,11 +302,11 @@ pub fn render(path: &Path, base: &Path, share: &str, table: bool) -> Response {
             "</ul>"
         });
     }
-    html.push_str("</main></body></html>");
+    html.push_str("</div></main></body></html>");
     ([
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
         (header::CACHE_CONTROL, "private, no-store"),
     ], html).into_response()
 }

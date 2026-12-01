@@ -140,3 +140,19 @@ td:last-child { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
     .shelf-icon { transition: none; }
 }
+
+.search { display: grid; gap: 5px; max-width: 470px; margin-bottom: 10px; }
+.search label { font-weight: 700; }
+.search input {
+    width: 100%;
+    border: 1px solid #a8b9cf;
+    border-radius: 9px;
+    padding: 9px 13px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+}
+.search input:focus { outline: 2px solid #1a5cc4; outline-offset: 2px; }
+#search-status { min-height: 1.5em; margin: 0 0 16px; }
+.result-location { display: block; }
+.grid a:has(.result-location) { grid-template-rows: 112px auto auto 1fr; }

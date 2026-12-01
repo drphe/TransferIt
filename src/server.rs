@@ -198,6 +198,9 @@ async fn respond(state: &Service, request: Request) -> Response {
             .into_response();
     }
     let url = request.uri().path();
+    if url == crate::library::SCRIPT_PATH && request.method() == "GET" {
+        return crate::library::script();
+    }
     if url == "/" || (url == "*" && request.method() == "OPTIONS") {
         return state.root.handle(request).await.into_response();
     }
@@ -218,14 +221,11 @@ async fn respond(state: &Service, request: Request) -> Response {
     }
     let document = share.kind == ShareKind::Document && matches!(method, "GET" | "HEAD");
     if document && method == "GET" && source.is_dir() {
-        let table = request
-            .uri()
-            .query()
-            .is_some_and(|query| query.split('&').any(|item| item == "view=table"));
+        let options = crate::library::Options::parse(request.uri().query().unwrap_or_default());
         let base = share.base.clone();
         let name = name.to_owned();
         return tokio::task::spawn_blocking(move || {
-            crate::library::render(&source, &base, &name, table)
+            crate::library::render(&source, &base, &name, &options)
         })
         .await
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
