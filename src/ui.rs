@@ -32,8 +32,6 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
     let viewport = viewport
         .with_icon(crate::tray::icon_data()?)
         .with_visible(!start_in_tray);
-    #[cfg(not(windows))]
-    let _ = start_in_tray;
     eframe::run_native(
         "MiniTranfer",
         eframe::NativeOptions {
@@ -42,7 +40,10 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
         },
         Box::new(move |cc| {
             theme(&cc.egui_ctx);
-            let app = App::new(runtime);
+            let mut app = App::new(runtime);
+            if app.config.start_server_on_launch.unwrap_or(start_in_tray) && app.notice.is_none() {
+                app.toggle_server();
+            }
             #[cfg(windows)]
             let app = {
                 let app = Rc::new(RefCell::new(app));
@@ -134,6 +135,12 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TransferMode {
+    Receive,
+    Send,
+}
+
 struct TransferQr {
     url: String,
     ticket: crate::transfer::Ticket,
@@ -147,6 +154,9 @@ struct App {
     log: Log,
     server: Option<Server>,
     transfer_qr: Option<TransferQr>,
+    transfer_mode: TransferMode,
+    send_files: Vec<PathBuf>,
+    send_qr: Option<TransferQr>,
     stopping: bool,
     dirty: bool,
     page: Page,
@@ -156,6 +166,8 @@ struct App {
     tray: Option<crate::tray::Tray>,
     #[cfg(windows)]
     tray_status: Option<(bool, bool)>,
+    #[cfg(windows)]
+    windows_autostart: bool,
 }
 
 impl App {
@@ -176,6 +188,9 @@ impl App {
             log: Log::default(),
             server: None,
             transfer_qr: None,
+            transfer_mode: TransferMode::Receive,
+            send_files: Vec::new(),
+            send_qr: None,
             stopping: false,
             dirty: false,
             page: Page::Server,
@@ -184,6 +199,8 @@ impl App {
             tray: None,
             #[cfg(windows)]
             tray_status: None,
+            #[cfg(windows)]
+            windows_autostart: crate::tray::autostart_enabled(),
         }
     }
 
@@ -214,6 +231,7 @@ impl App {
             server.stop();
             self.stopping = true;
             self.transfer_qr = None;
+            self.send_qr = None;
             if self.page == Page::Transfer {
                 self.page = Page::Server;
             }
@@ -243,6 +261,7 @@ impl App {
             self.server = None;
             self.stopping = false;
             self.transfer_qr = None;
+            self.send_qr = None;
             if self.page == Page::Transfer {
                 self.page = Page::Server;
             }
@@ -285,9 +304,10 @@ impl App {
             Ok(tray) => {
                 tray.set_sleep(self.config.prevent_sleep);
                 self.tray = Some(tray);
-                if autostart && !self.config.password.is_empty() && self.notice.is_none() {
-                    self.toggle_server();
-                    if let (Some(tray), Some(_)) = (&self.tray, &self.server) {
+                if autostart
+                    && (self.config.start_server_on_launch == Some(false) || self.server.is_some())
+                {
+                    if let Some(tray) = &self.tray {
                         tray.hide();
                     }
                 }
@@ -295,7 +315,10 @@ impl App {
             Err(error) => self.report(error),
         }
         self.sync_tray();
-        if autostart && self.server.is_none() {
+        if autostart
+            && (self.tray.is_none()
+                || (self.config.start_server_on_launch != Some(false) && self.server.is_none()))
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
     }
@@ -318,6 +341,7 @@ impl App {
                     self.report(error);
                     return false;
                 }
+                self.windows_autostart = enabled;
             }
             Action::Sleep(enabled) => {
                 if let Err(error) =
@@ -352,13 +376,14 @@ impl App {
 
     #[cfg(windows)]
     fn sync_tray(&mut self) {
-        let Some(tray) = &self.tray else { return };
         let status = (self.server.is_some(), self.stopping);
         if self.tray_status == Some(status) {
             return;
         }
         self.tray_status = Some(status);
-        tray.sync(status.0, status.1);
+        if let Some(tray) = &self.tray {
+            tray.sync(status.0, status.1);
+        }
         if self.config.prevent_sleep {
             if let Err(error) = crate::tray::prevent_sleep(status.0 && !status.1) {
                 self.report(error);
@@ -435,6 +460,44 @@ impl App {
                 "Chỉ cho phép kết nối từ máy này."
             };
             ui.label(RichText::new(access).color(MUTED));
+        });
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.label(title("Tùy chỉnh", 17.0));
+            let mut start = self.config.start_server_on_launch.unwrap_or(false);
+            if ui
+                .checkbox(&mut start, "Khởi chạy server khi mở chương trình")
+                .pointer()
+                .changed()
+            {
+                self.config.start_server_on_launch = Some(start);
+                self.dirty = true;
+                self.save();
+            }
+            #[cfg(windows)]
+            {
+                let mut autostart = self.windows_autostart;
+                if ui
+                    .checkbox(&mut autostart, "Khởi động cùng Windows")
+                    .pointer()
+                    .changed()
+                {
+                    self.tray_action(crate::tray::Action::Autostart(autostart));
+                }
+                let mut sleep = self.config.prevent_sleep;
+                if ui
+                    .checkbox(&mut sleep, "Chống máy tính ngủ khi máy chủ đang chạy")
+                    .pointer()
+                    .changed()
+                {
+                    self.tray_action(crate::tray::Action::Sleep(sleep));
+                }
+            }
+            #[cfg(not(windows))]
+            ui.add_enabled_ui(false, |ui| {
+                ui.checkbox(&mut false, "Khởi động cùng Windows");
+                ui.checkbox(&mut false, "Chống máy tính ngủ khi máy chủ đang chạy");
+            });
         });
         ui.add_space(12.0);
         card(ui, |ui| {
@@ -535,7 +598,10 @@ impl App {
                     .context("Không tìm thấy địa chỉ IPv4 của máy tính")?
                     .to_string()
             };
-            let ticket = server.transfers.issue(&self.config.transfer_dir)?;
+            let ticket = match self.transfer_mode {
+                TransferMode::Receive => server.transfers.issue(&self.config.transfer_dir)?,
+                TransferMode::Send => server.transfers.offer(&self.send_files)?,
+            };
             let url = format!("{}{}", self.url(&host).trim_end_matches('/'), ticket.path);
             let qr = qrcode::QrCode::new(url.as_bytes())
                 .map_err(|_| anyhow::anyhow!("Không tạo được mã QR"))?;
@@ -556,51 +622,93 @@ impl App {
             })
         })();
         match result {
-            Ok(qr) => self.transfer_qr = Some(qr),
+            Ok(qr) => match self.transfer_mode {
+                TransferMode::Receive => self.transfer_qr = Some(qr),
+                TransferMode::Send => self.send_qr = Some(qr),
+            },
             Err(error) => self.report(error),
         }
     }
 
     fn transfer_page(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.transfer_mode, TransferMode::Receive, "Nhận tệp")
+                    .pointer();
+                ui.selectable_value(&mut self.transfer_mode, TransferMode::Send, "Gửi tệp")
+                    .pointer();
+            });
+            ui.separator();
             if !self.config.lan {
                 ui.label("Bật truy cập từ mạng LAN trong Kết nối và khởi động lại máy chủ để dùng điện thoại.");
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(title("Thư mục lưu tệp", 17.0));
-                if ui.button("Chọn thư mục").pointer().clicked() {
-                    let mut picker = rfd::FileDialog::new();
-                    if self.config.transfer_dir.is_dir() {
-                        picker = picker.set_directory(&self.config.transfer_dir);
-                    }
-                    if let Some(directory) = picker.pick_folder() {
+            if self.transfer_mode == TransferMode::Send {
+                if ui.button("Chọn tệp gửi").pointer().clicked() {
+                    if let Some(files) = rfd::FileDialog::new().pick_files() {
                         if let Some(server) = &self.server {
-                            server.transfers.revoke();
+                            server.transfers.revoke_outgoing();
                         }
-                        self.transfer_qr = None;
-                        self.config.transfer_dir = directory;
-                        self.dirty = true;
-                        self.save();
+                        self.send_qr = None;
+                        self.send_files = files;
                         self.create_transfer_qr(ui.ctx());
                     }
                 }
-            });
-            if self.config.transfer_dir.as_os_str().is_empty() {
-                ui.label(RichText::new("Chọn nơi lưu để tạo mã QR.").color(MUTED));
-                return;
+                if self.send_files.is_empty() {
+                    ui.label("Chọn một hoặc nhiều tệp để tạo mã QR tải về.");
+                    return;
+                }
+                for file in &self.send_files {
+                    ui.label(file.file_name().unwrap_or_default().to_string_lossy());
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(title("Thư mục lưu tệp", 17.0));
+                    if ui.button("Chọn thư mục").pointer().clicked() {
+                        let mut picker = rfd::FileDialog::new();
+                        if self.config.transfer_dir.is_dir() {
+                            picker = picker.set_directory(&self.config.transfer_dir);
+                        }
+                        if let Some(directory) = picker.pick_folder() {
+                            if let Some(server) = &self.server {
+                                server.transfers.revoke_incoming();
+                            }
+                            self.transfer_qr = None;
+                            self.config.transfer_dir = directory;
+                            self.dirty = true;
+                            self.save();
+                            self.create_transfer_qr(ui.ctx());
+                        }
+                    }
+                });
+                if self.config.transfer_dir.as_os_str().is_empty() {
+                    ui.label(RichText::new("Chọn nơi lưu để tạo mã QR.").color(MUTED));
+                    return;
+                }
+                ui.label(
+                    RichText::new(self.config.transfer_dir.display().to_string()).color(MUTED),
+                );
             }
-            ui.label(RichText::new(self.config.transfer_dir.display().to_string()).color(MUTED));
             ui.separator();
             if ui.button("Tạo mã QR mới").pointer().clicked() {
                 self.create_transfer_qr(ui.ctx());
             }
-            if let Some(qr) = &self.transfer_qr {
+            let (qr, instruction) = match self.transfer_mode {
+                TransferMode::Receive => (
+                    &self.transfer_qr,
+                    "Quét bằng điện thoại cùng mạng Wi-Fi để gửi tệp vào máy tính.",
+                ),
+                TransferMode::Send => (
+                    &self.send_qr,
+                    "Quét bằng điện thoại cùng mạng Wi-Fi để mở danh sách và tải tệp về.",
+                ),
+            };
+            if let Some(qr) = qr {
                 if qr.ticket.expires <= std::time::Instant::now() {
                     ui.label("Mã đã hết hạn. Bấm tạo mã QR mới để tiếp tục.");
                     return;
                 }
-                ui.label("Quét bằng điện thoại cùng mạng Wi-Fi để chọn và gửi tệp.");
+                ui.label(instruction);
                 let side = (242.0 / qr.texture.size()[0] as f32).floor().max(1.0)
                     * qr.texture.size()[0] as f32;
                 ui.image((qr.texture.id(), Vec2::splat(side)));
@@ -789,6 +897,7 @@ impl eframe::App for App {
                         self.page = page;
                         self.notice = None;
                         if page == Page::Transfer
+                            && self.transfer_mode == TransferMode::Receive
                             && self.config.lan
                             && self.transfer_qr.is_none()
                             && !self.config.transfer_dir.as_os_str().is_empty()

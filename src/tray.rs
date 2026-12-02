@@ -146,7 +146,7 @@ impl Tray {
         self.state.server.set((running, stopping));
         notify(self.hwnd, &self.state, NIM_MODIFY);
         unsafe {
-            if running {
+            if running || self.state.hidden.get() {
                 SetTimer(self.hwnd, 1, 250, None);
             } else {
                 KillTimer(self.hwnd, 1);
@@ -333,7 +333,7 @@ fn autostart_command() -> Result<OsString> {
     Ok(command)
 }
 
-fn autostart_enabled() -> bool {
+pub fn autostart_enabled() -> bool {
     let Ok(expected) = autostart_command() else {
         return false;
     };

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use axum::{
+    body::Body,
     extract::Request,
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
@@ -13,7 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 
 pub const PREFIX: &str = "/.transfer/";
 pub const SCRIPT: &str = "/.transfer.js";
@@ -22,7 +24,23 @@ const LIFETIME: Duration = Duration::from_secs(600);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Default)]
-pub struct Transfers(Arc<Mutex<Option<Session>>>);
+pub struct Transfers {
+    incoming: Arc<Mutex<Option<Session>>>,
+    outgoing: Arc<Mutex<Option<DownloadSession>>>,
+}
+
+struct DownloadSession {
+    token: String,
+    files: Vec<SharedFile>,
+    expires: Instant,
+}
+
+#[derive(Clone)]
+struct SharedFile {
+    path: PathBuf,
+    name: String,
+    size: u64,
+}
 
 #[derive(Clone)]
 struct Session {
@@ -42,13 +60,10 @@ impl Transfers {
         let directory = fs::canonicalize(directory).context("Không mở được thư mục lưu")?;
         ensure!(directory.is_dir(), "Hãy chọn một thư mục lưu");
         tempfile::tempfile_in(&directory).context("Không ghi được vào thư mục lưu")?;
-        let mut random = [0; 24];
-        getrandom::fill(&mut random)
-            .map_err(|_| anyhow::anyhow!("Không tạo được mã ngẫu nhiên"))?;
-        let token = URL_SAFE_NO_PAD.encode(random);
-        let expires = Instant::now() + LIFETIME;
+        let (token, ticket) = new_ticket()?;
+        let expires = ticket.expires;
         let mut active = self
-            .0
+            .incoming
             .lock()
             .map_err(|_| anyhow::anyhow!("Không mở được phiên truyền tệp"))?;
         *active = Some(Session {
@@ -57,14 +72,56 @@ impl Transfers {
             token: token.clone(),
             busy: false,
         });
-        Ok(Ticket {
-            path: format!("{PREFIX}{token}"),
-            expires,
-        })
+        Ok(ticket)
+    }
+
+    pub fn offer(&self, paths: &[PathBuf]) -> Result<Ticket> {
+        ensure!(!paths.is_empty(), "Hãy chọn ít nhất một tệp");
+        let files = paths
+            .iter()
+            .map(|selected| {
+                let name = selected
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .context("Tên tệp không hợp lệ")?;
+                let path = fs::canonicalize(selected)
+                    .with_context(|| format!("Không mở được tệp {name}"))?;
+                let metadata = fs::metadata(&path)?;
+                ensure!(metadata.is_file(), "{name} không phải là tệp");
+                Ok(SharedFile {
+                    path,
+                    name: name.to_owned(),
+                    size: metadata.len(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (token, ticket) = new_ticket()?;
+        let mut active = self
+            .outgoing
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Không mở được phiên truyền tệp"))?;
+        *active = Some(DownloadSession {
+            token,
+            files,
+            expires: ticket.expires,
+        });
+        Ok(ticket)
     }
 
     pub fn revoke(&self) {
-        if let Ok(mut active) = self.0.lock() {
+        self.revoke_incoming();
+        self.revoke_outgoing();
+    }
+
+    pub fn revoke_outgoing(&self) {
+        if let Ok(mut active) = self.outgoing.lock() {
+            *active = None;
+        }
+    }
+
+    pub fn revoke_incoming(&self) {
+        if let Ok(mut active) = self.incoming.lock() {
             *active = None;
         }
     }
@@ -81,7 +138,11 @@ impl Transfers {
                 include_str!("transfer.js"),
             ));
         }
-        let token = req.uri().path().strip_prefix(PREFIX)?.to_owned();
+        let target = req.uri().path().strip_prefix(PREFIX)?;
+        let (token, item) = target
+            .split_once('/')
+            .map_or((target, None), |(token, item)| (token, Some(item)));
+        let token = token.to_owned();
         if token.len() != 32
             || !token
                 .bytes()
@@ -89,9 +150,37 @@ impl Transfers {
         {
             return Some(StatusCode::NOT_FOUND.into_response());
         }
+        if matches!(*req.method(), Method::GET | Method::HEAD) {
+            let selected = self.outgoing.lock().ok().and_then(|active| {
+                active
+                    .as_ref()
+                    .filter(|s| {
+                        s.expires > Instant::now()
+                            && bool::from(s.token.as_bytes().ct_eq(token.as_bytes()))
+                    })
+                    .map(|s| match item {
+                        None => Ok(download_page(&s.files, &s.token)),
+                        Some(index) => Err(index
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|index| s.files.get(index).cloned())),
+                    })
+            });
+            if let Some(selected) = selected {
+                return Some(match selected {
+                    Ok(page) if req.method() == Method::GET => page,
+                    Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    Err(Some(file)) => download(file, req.method() == Method::HEAD, log).await,
+                    Err(None) => StatusCode::NOT_FOUND.into_response(),
+                });
+            }
+        }
+        if item.is_some() {
+            return Some((EXPIRED.0, EXPIRED.1).into_response());
+        }
         if req.method() == Method::GET {
             if self
-                .0
+                .incoming
                 .lock()
                 .is_ok_and(|state| state.as_ref().is_some_and(|s| Self::valid(s, &token)))
             {
@@ -144,7 +233,7 @@ impl Transfers {
             return Err((StatusCode::PAYLOAD_TOO_LARGE, "Tệp vượt quá 2 GB."));
         }
         let directory = {
-            let mut active = self.0.lock().map_err(|_| IO_ERROR)?;
+            let mut active = self.incoming.lock().map_err(|_| IO_ERROR)?;
             let session = active
                 .as_mut()
                 .filter(|s| Self::valid(s, token))
@@ -188,7 +277,7 @@ impl Transfers {
         file.sync_all().await.map_err(|_| IO_ERROR)?;
         drop(file);
         let final_path = verify_folder(directory).await?.join(&name);
-        let active = self.0.lock().map_err(|_| IO_ERROR)?;
+        let active = self.incoming.lock().map_err(|_| IO_ERROR)?;
         active
             .as_ref()
             .filter(|s| s.token == token)
@@ -202,6 +291,85 @@ impl Transfers {
         })?;
         Ok(name)
     }
+}
+
+fn new_ticket() -> Result<(String, Ticket)> {
+    let mut random = [0; 24];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Không tạo được mã ngẫu nhiên"))?;
+    let token = URL_SAFE_NO_PAD.encode(random);
+    let ticket = Ticket {
+        path: format!("{PREFIX}{token}"),
+        expires: Instant::now() + LIFETIME,
+    };
+    Ok((token, ticket))
+}
+
+fn download_page(files: &[SharedFile], token: &str) -> Response {
+    use std::fmt::Write as _;
+    let mut rows = String::new();
+    for (index, file) in files.iter().enumerate() {
+        let name = crate::library::escape(&file.name);
+        let size = crate::library::format_size(file.size);
+        let _ = write!(
+            rows,
+            "<li><div><strong>{name}</strong><small>{size}</small></div><a href=\"{PREFIX}{token}/{index}\" aria-label=\"Tải {name}\">Tải về</a></li>"
+        );
+    }
+    response(
+        "text/html; charset=utf-8",
+        include_str!("download.html").replace("{{FILES}}", &rows),
+    )
+}
+
+async fn download(file: SharedFile, headers_only: bool, log: &crate::server::Log) -> Response {
+    let result = async {
+        let canonical = tokio::fs::canonicalize(&file.path).await.ok()?;
+        if canonical != file.path {
+            return None;
+        }
+        let handle = tokio::fs::File::open(canonical).await.ok()?;
+        let metadata = handle.metadata().await.ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let len = metadata.len();
+        let body = if headers_only {
+            Body::empty()
+        } else {
+            log.add(format_args!("Đã yêu cầu tải tệp: {}", file.name));
+            Body::from_stream(ReaderStream::new(handle.take(len)))
+        };
+        let filename =
+            percent_encoding::utf8_percent_encode(&file.name, percent_encoding::NON_ALPHANUMERIC);
+        Some(
+            (
+                [
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename*=UTF-8''{filename}"),
+                    ),
+                    (header::CONTENT_LENGTH, len.to_string()),
+                ],
+                body,
+            )
+                .into_response(),
+        )
+    }
+    .await;
+    let Some(mut response) = result else {
+        return (StatusCode::NOT_FOUND, "Tệp không còn ở vị trí đã chọn.").into_response();
+    };
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "application/octet-stream".parse().unwrap(),
+    );
+    response
+        .headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
 }
 
 type UploadError = (StatusCode, &'static str);
@@ -231,7 +399,7 @@ struct UploadSlot<'a> {
 
 impl Drop for UploadSlot<'_> {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.transfers.0.lock() {
+        if let Ok(mut active) = self.transfers.incoming.lock() {
             if let Some(session) = active.as_mut().filter(|s| s.token == self.token) {
                 session.busy = false;
             }
@@ -272,7 +440,7 @@ fn valid_filename(name: &str) -> bool {
         })
 }
 
-fn response(content_type: &'static str, body: &'static str) -> Response {
+fn response(content_type: &'static str, body: impl IntoResponse) -> Response {
     ([
         (header::CONTENT_TYPE, content_type),
         (header::CACHE_CONTROL, "no-store"),
@@ -283,3 +451,83 @@ fn response(content_type: &'static str, body: &'static str) -> Response {
 }
 
 const PAGE: &str = include_str!("transfer.html");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outgoing_files_are_scoped_to_their_ticket_and_receive_stays_available() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let inbox = root.path().join("inbox");
+        fs::create_dir(&inbox)?;
+        let first = root.path().join("Sách & ghi chú.txt");
+        let second = root.path().join("another.txt");
+        fs::write(&first, b"first file")?;
+        fs::write(&second, b"another file")?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        runtime.block_on(async {
+            let transfers = Transfers::default();
+            let log = crate::server::Log::default();
+            let incoming = transfers.issue(&inbox)?;
+            let outgoing = transfers.offer(&[first, second])?;
+            let request = |uri: &str, method: Method| {
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let page = transfers
+                .respond(request(&outgoing.path, Method::GET), &log)
+                .await
+                .unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            let page = axum::body::to_bytes(page.into_body(), 65536).await?;
+            let text = std::str::from_utf8(&page)?;
+            assert!(text.contains("Sách &amp; ghi chú.txt"));
+            assert!(text.contains("another.txt"));
+            assert!(text.contains("Tải về"));
+            let address = format!("{}/0", outgoing.path);
+            let response = transfers
+                .respond(request(&address, Method::HEAD), &log)
+                .await
+                .unwrap();
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "10");
+            let response = transfers
+                .respond(request(&address, Method::GET), &log)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response.headers()[header::CONTENT_DISPOSITION]
+                    .to_str()?
+                    .starts_with("attachment;")
+            );
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await?
+                    .as_ref(),
+                b"first file"
+            );
+            transfers.revoke_outgoing();
+            assert_eq!(
+                transfers
+                    .respond(request(&address, Method::GET), &log)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::GONE
+            );
+            assert_eq!(
+                transfers
+                    .respond(request(&incoming.path, Method::GET), &log)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+            Ok(())
+        })
+    }
+}

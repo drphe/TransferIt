@@ -49,7 +49,7 @@ pub fn script() -> Response {
         .into_response()
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -311,7 +311,7 @@ pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Respo
     ], html).into_response()
 }
 
-fn format_size(bytes: u64) -> String {
+pub fn format_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
     const GIB: u64 = MIB * 1024;

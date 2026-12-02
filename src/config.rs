@@ -9,6 +9,8 @@ pub struct Config {
     pub lan: bool,
     pub local_name: String,
     pub prevent_sleep: bool,
+    #[serde(default)]
+    pub start_server_on_launch: Option<bool>,
     pub https: bool,
     pub user: String,
     pub password: String,
@@ -53,6 +55,7 @@ impl Default for Config {
             lan: false,
             local_name: "bs-phe".into(),
             prevent_sleep: false,
+            start_server_on_launch: Some(false),
             https: false,
             user: "admin".into(),
             password: String::new(),

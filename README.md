@@ -8,13 +8,14 @@ MiniTranfer là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDA
 2. Trong **Kết nối**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
 3. Dùng **Sao chép URL** để lấy địa chỉ máy chủ. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
 
-### Truyền tệp từ điện thoại
+### Truyền tệp giữa máy tính và điện thoại
 
-1. Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** rồi khởi động máy chủ.
-2. Mở **Truyền tệp** ngay dưới **Kết nối** và chọn thư mục lưu trên máy tính. Ứng dụng nhớ thư mục đã chọn cho lần sau.
-3. Dùng điện thoại cùng mạng Wi-Fi quét mã QR, sau đó chọn tệp trên trang web. Tệp được gửi ngay.
+Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Sau đó mở **Truyền tệp** và chọn hướng truyền.
 
-Mã QR có hiệu lực trong 10 phút và chỉ cấp quyền gửi tệp vào thư mục đã chọn. Mỗi lần gửi nhận một tệp tối đa 2 GB. Tệp trùng tên được giữ nguyên. Đổi thư mục, tạo mã mới hoặc dừng máy chủ sẽ hủy mã cũ. Có thể chạy chỉ để nhận tệp dù chưa chia sẻ thư mục nào.
+- **Nhận tệp**. Chọn thư mục lưu trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Chọn tệp trên trang web để gửi ngay. Mỗi lần nhận hỗ trợ một tệp tối đa 2 GB và giữ nguyên tệp đã có nếu trùng tên.
+- **Gửi tệp**. Chọn một hoặc nhiều tệp trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Bấm **Tải về** cạnh từng tệp trên trang web.
+
+Hai hướng có mã QR riêng, hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng máy chủ sẽ hủy cả hai mã. Có thể chạy để truyền tệp dù chưa chia sẻ thư mục nào.
 
 Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lưới** hoặc **Bảng**. Bấm tên thư mục để truy cập Media hoặc thư viện Document.
 
@@ -24,6 +25,12 @@ Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lư�
 - **Document** mở thư viện trong trình duyệt, với chế độ **Lưới** kiểu kệ sách hoặc **Bảng**, đường dẫn điều hướng và thư mục con. Thư viện ẩn các mục có tên bắt đầu bằng dấu chấm hoặc được Windows đánh dấu Hidden. PDF có thể mở trong trình xem của trình duyệt. Các định dạng như DOCX tải về để mở bằng ứng dụng phù hợp. Ứng dụng khách WebDAV vẫn có thể dùng cùng đường dẫn và tuân theo quyền **Chỉ đọc** của thư mục.
 
 Trong thư viện **Document**, dùng **Tìm trong thư viện** để tìm theo tên trên toàn bộ thư mục chia sẻ, gồm cả thư mục con. Kết quả cập nhật khi gõ và hỗ trợ nhập tiếng Việt có dấu hoặc không dấu. Xóa từ khóa để quay về danh sách thư mục hiện tại.
+
+### Tùy chỉnh trong Kết nối
+
+- **Khởi chạy server khi mở chương trình** tự bật máy chủ với cấu hình đã lưu.
+- **Khởi động cùng Windows** mở ứng dụng trong khay khi đăng nhập. Bật thêm tùy chọn khởi chạy server nếu muốn máy chủ tự phục vụ ngay.
+- **Chống máy tính ngủ** giữ máy thức trong thời gian máy chủ đang chạy. Tùy chọn này áp dụng trên Windows.
 
 ### Truy cập LAN và khay hệ thống
 

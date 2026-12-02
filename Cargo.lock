@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "miniwebdav"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2004,6 +2004,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-util",
  "unicode-normalization",
  "windows-sys 0.61.2",
  "winreg 0.55.0",

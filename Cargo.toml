@@ -1,6 +1,6 @@
 [package]
 name = "miniwebdav"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
@@ -23,6 +23,7 @@ serde_json = "1"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
