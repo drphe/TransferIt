@@ -1,6 +1,6 @@
 [package]
 name = "tranferit"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
@@ -32,7 +32,7 @@ webbrowser = "1"
 dunce = "1"
 image = { version = "0.25", default-features = false, features = ["ico"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 winreg = "0.55"
 
 [build-dependencies]

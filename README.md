@@ -1,6 +1,6 @@
 # Tranferit
 
-Tranferit là ứng dụng desktop tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe) và mở trực tiếp.
+Tranferit là ứng dụng desktop chia sẻ thư mục và truyền tệp qua mã QR. Tải ứng dụng và mở trực tiếp. [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe)
 
 Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fballiano/drivecraft).
 
@@ -8,7 +8,9 @@ Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fbal
 
 1. Trong **Thư mục chia sẻ**, thêm thư mục và chọn **Tên URL**, **Kiểu** và quyền **Chỉ đọc**.
 2. Trong **Kết nối**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
-3. Bấm **Mở** để mở địa chỉ WebDAV đang hiển thị bằng trình duyệt mặc định. **Sao chép URL** và **Sao chép IP** hiện phản hồi khi địa chỉ đã vào clipboard. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
+3. Bấm **Mở** để mở địa chỉ máy chủ đang hiển thị bằng trình duyệt mặc định. **Sao chép URL** và **Sao chép IP** hiện phản hồi khi địa chỉ đã vào clipboard. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
+
+Cửa sổ mở với chiều cao 640 px ở tỷ lệ hiển thị 100% và có thể thu gọn thêm theo vùng làm việc của Windows. Bên trái nút **Refresh**, **↑** là tốc độ máy chủ gửi và **↓** là tốc độ máy chủ nhận. Đồng hồ cập nhật khoảng một giây một lần và chọn đơn vị B/s, KB/s, MB/s hoặc GB/s theo lưu lượng của Tranferit.
 
 ### Truyền tệp giữa máy tính và điện thoại
 
@@ -42,7 +44,7 @@ Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện t�
 
 ### Truy cập LAN và khay hệ thống
 
-Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Bạn có thể đổi trong **Tên WebDAV trong LAN** bằng nút **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng WebDAV và UDP 5353 trên mạng riêng. Nếu bật HTTPS, hãy dùng chứng chỉ PEM hợp lệ cho tên bạn chọn và cung cấp khóa riêng PEM.
+Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Bạn có thể đổi trong **Tên máy chủ trong LAN** bằng nút **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. Nếu bật HTTPS, hãy dùng chứng chỉ PEM hợp lệ cho tên bạn chọn và cung cấp khóa riêng PEM.
 
 Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, bạn có thể kéo chọn một đoạn nhật ký hoặc sao chép cả phiên.
 

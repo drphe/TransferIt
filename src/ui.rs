@@ -2,7 +2,7 @@ mod style;
 
 use crate::{
     config::{Config, Language, Share, ShareKind, Theme},
-    server::{self, Log, Server},
+    server::{self, Log, Server, TrafficTotals},
 };
 use anyhow::{Context as _, Result};
 use eframe::egui::{
@@ -14,14 +14,17 @@ use std::{
     rc::{Rc, Weak},
     sync::mpsc,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use style::{ButtonStyle, Icon, Palette, button, card, heading, title};
 use tokio::runtime::Runtime;
 
 pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1080.0, 740.0])
-        .with_min_inner_size([820.0, 560.0]);
+        .with_inner_size([1080.0, 640.0])
+        .with_min_inner_size([820.0, 460.0]);
     #[cfg(windows)]
     let viewport = viewport
         .with_icon(crate::tray::icon_data()?)
@@ -30,6 +33,8 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
         crate::APP_NAME,
         eframe::NativeOptions {
             viewport,
+            #[cfg(windows)]
+            window_builder: Some(Box::new(fit_windows_work_area)),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -57,6 +62,52 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+#[cfg(windows)]
+fn fit_windows_work_area(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::{
+            HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem},
+            WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW, WS_OVERLAPPEDWINDOW},
+        },
+    };
+
+    let Some(requested_size) = viewport.inner_size else {
+        return viewport;
+    };
+    let mut work = RECT::default();
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) } == 0
+    {
+        return viewport;
+    }
+    let dpi = unsafe { GetDpiForSystem() }.max(96);
+    let scale = dpi as f32 / 96.0;
+    let mut frame = RECT::default();
+    if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
+        return viewport;
+    }
+    let work_size = egui::vec2(
+        (work.right - work.left) as f32,
+        (work.bottom - work.top) as f32,
+    ) / scale;
+    let decorations = egui::vec2(
+        (frame.right - frame.left) as f32,
+        (frame.bottom - frame.top) as f32,
+    ) / scale;
+    let available = work_size - decorations;
+    if available.min_elem() <= 0.0 {
+        return viewport;
+    }
+    let size = requested_size.min(available);
+    let minimum = viewport.min_inner_size.unwrap_or(size).min(size);
+    let position =
+        egui::pos2(work.left as f32 / scale, work.top as f32 / scale) + (available - size) / 2.0;
+    viewport
+        .with_inner_size(size)
+        .with_min_inner_size(minimum)
+        .with_position(position)
 }
 
 fn apply_theme(ctx: &Context, theme: Theme) {
@@ -101,17 +152,14 @@ impl Page {
     fn description(self, lang: Language) -> &'static str {
         match self {
             Self::Server => lang.text(
-                "Địa chỉ, giao thức và quyền truy cập máy chủ WebDAV.",
-                "WebDAV address, protocol, and server access.",
+                "Địa chỉ, giao thức và quyền truy cập máy chủ.",
+                "Server address, protocol, and access.",
             ),
             Self::Transfer => lang.text(
                 "Gửi và nhận tệp bằng mã QR trên cùng mạng Wi-Fi.",
                 "Use QR codes to send and receive files on the same Wi-Fi network.",
             ),
-            Self::Shares => lang.text(
-                "Quản lý các thư mục phục vụ qua WebDAV.",
-                "Manage folders shared over WebDAV.",
-            ),
+            Self::Shares => lang.text("Quản lý các thư mục chia sẻ.", "Manage shared folders."),
             Self::Logs => lang.text(
                 "Theo dõi các yêu cầu máy chủ trong phiên hiện tại.",
                 "View server requests from the current session.",
@@ -142,12 +190,67 @@ enum AfterStop {
     Restart,
 }
 
+#[derive(Default)]
+struct SpeedMeter {
+    previous: Option<(Instant, TrafficTotals)>,
+    sent_per_second: f64,
+    received_per_second: f64,
+}
+
+impl SpeedMeter {
+    fn new(server: &Server) -> Self {
+        Self {
+            previous: Some((Instant::now(), server.traffic_totals())),
+            ..Default::default()
+        }
+    }
+
+    fn sample(&mut self, server: &Server) {
+        let now = Instant::now();
+        let Some((started, totals)) = self.previous else {
+            self.previous = Some((now, server.traffic_totals()));
+            return;
+        };
+        let elapsed = now.duration_since(started);
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
+        let current = server.traffic_totals();
+        let seconds = elapsed.as_secs_f64();
+        self.sent_per_second = current.sent.saturating_sub(totals.sent) as f64 / seconds;
+        self.received_per_second =
+            current.received.saturating_sub(totals.received) as f64 / seconds;
+        self.previous = Some((now, current));
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "↑ {}  ↓ {}",
+            format_rate(self.sent_per_second),
+            format_rate(self.received_per_second)
+        )
+    }
+}
+
+fn format_rate(rate: f64) -> String {
+    if rate >= 1_000_000_000.0 {
+        format!("{:.1} GB/s", rate / 1_000_000_000.0)
+    } else if rate >= 1_000_000.0 {
+        format!("{:.1} MB/s", rate / 1_000_000.0)
+    } else if rate >= 1_000.0 {
+        format!("{:.1} KB/s", rate / 1_000.0)
+    } else {
+        format!("{rate:.0} B/s")
+    }
+}
+
 struct App {
     runtime: Runtime,
     config: Config,
     local_name_edit: String,
     log: Log,
     server: Option<Server>,
+    speed: SpeedMeter,
     transfer_qr: Option<TransferQr>,
     transfer_mode: TransferMode,
     send_files: Vec<PathBuf>,
@@ -194,6 +297,7 @@ impl App {
             received_files,
             log: Log::default(),
             server: None,
+            speed: SpeedMeter::default(),
             transfer_qr: None,
             transfer_mode: TransferMode::Receive,
             send_files: Vec::new(),
@@ -252,6 +356,7 @@ impl App {
         let received = None;
         match Server::start(&self.config, &self.runtime, self.log.clone(), received) {
             Ok(server) => {
+                self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
                 self.save();
             }
@@ -293,6 +398,7 @@ impl App {
             });
         if let Some(outcome) = outcome {
             self.server = None;
+            self.speed = SpeedMeter::default();
             let restart = self.after_stop.take() == Some(AfterStop::Restart);
             self.transfer_qr = None;
             self.send_qr = None;
@@ -538,7 +644,7 @@ impl App {
                 heading(
                     ui,
                     Icon::Link,
-                    lang.text("Địa chỉ WebDAV", "WebDAV address"),
+                    lang.text("Địa chỉ máy chủ", "Server address"),
                     17.0,
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -566,8 +672,8 @@ impl App {
                         })
                         .inner
                         .on_disabled_hover_text(lang.text(
-                            "Khởi động máy chủ để mở địa chỉ WebDAV.",
-                            "Start the server to open the WebDAV address.",
+                            "Khởi động máy chủ để mở địa chỉ máy chủ.",
+                            "Start the server to open the server address.",
                         ));
                     if open.clicked() {
                         if let Err(error) = webbrowser::open(&endpoint) {
@@ -632,7 +738,7 @@ impl App {
             if self.config.lan {
                 ui.add_enabled_ui(self.after_stop.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(lang.text("Tên WebDAV trong LAN", "WebDAV hostname on the LAN"));
+                        ui.label(lang.text("Tên máy chủ trong LAN", "Server hostname on the LAN"));
                         let field = ui.add(
                             TextEdit::singleline(&mut self.local_name_edit).desired_width(176.0),
                         );
@@ -909,8 +1015,8 @@ impl App {
             }
             ui.label(
                 RichText::new(lang.text(
-                    "Dùng cấu hình WebDAV đã lưu để khởi động máy chủ.",
-                    "Start the server using the saved WebDAV settings.",
+                    "Dùng cấu hình đã lưu để khởi động máy chủ.",
+                    "Start the server using the saved settings.",
                 ))
                 .color(palette.muted),
             );
@@ -1325,56 +1431,85 @@ impl App {
         };
 
         card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            let server_status = |ui: &mut Ui| {
                 ui.horizontal(|ui| {
                     Icon::Server.badge(ui, 40.0, fill, color);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(title(lang.text("Máy chủ WebDAV", "WebDAV server"), 15.0));
+                        ui.label(title(lang.text("Máy chủ", "Server"), 15.0));
                         ui.label(RichText::new(status).size(13.0).color(color));
                     });
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled_ui(idle, |ui| {
-                            button(ui, toggle_icon, toggle_label, ButtonStyle::Primary)
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        self.toggle_server();
-                    }
-                    let refresh = ui
-                        .add_enabled_ui(running && idle, |ui| {
-                            button(ui, Icon::Refresh, "Refresh", ButtonStyle::Secondary)
-                        })
-                        .inner;
-                    if refresh
-                        .on_hover_text(lang.text(
-                            "Khởi động lại máy chủ và hủy các mã QR hiện tại.",
-                            "Restart the server and invalidate existing QR codes.",
-                        ))
-                        .on_disabled_hover_text(lang.text(
-                            "Refresh dùng khi máy chủ đang chạy.",
-                            "Refresh is available while the server is running.",
-                        ))
-                        .clicked()
-                    {
-                        self.stop_server(AfterStop::Restart);
-                    }
-                    if self.dirty
-                        && button(
-                            ui,
-                            Icon::Save,
-                            lang.text("Lưu cấu hình", "Save settings"),
-                            ButtonStyle::Secondary,
+            };
+            let mut controls = |ui: &mut Ui| {
+                ui.with_layout(
+                    Layout::right_to_left(Align::Center).with_main_wrap(true),
+                    |ui| {
+                        if ui
+                            .add_enabled_ui(idle, |ui| {
+                                button(ui, toggle_icon, toggle_label, ButtonStyle::Primary)
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            self.toggle_server();
+                        }
+                        let refresh = ui
+                            .add_enabled_ui(running && idle, |ui| {
+                                button(ui, Icon::Refresh, "Refresh", ButtonStyle::Secondary)
+                            })
+                            .inner;
+                        if refresh
+                            .on_hover_text(lang.text(
+                                "Khởi động lại máy chủ và hủy các mã QR hiện tại.",
+                                "Restart the server and invalidate existing QR codes.",
+                            ))
+                            .on_disabled_hover_text(lang.text(
+                                "Refresh dùng khi máy chủ đang chạy.",
+                                "Refresh is available while the server is running.",
+                            ))
+                            .clicked()
+                        {
+                            self.stop_server(AfterStop::Restart);
+                        }
+                        ui.add_sized(
+                            [210.0, 35.0],
+                            egui::Label::new(
+                                RichText::new(self.speed.text())
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(palette.muted),
+                            )
+                            .extend(),
                         )
-                        .clicked()
-                    {
-                        self.save();
-                    }
+                        .on_hover_text(lang.text(
+                            "↑ Máy chủ gửi · ↓ Máy chủ nhận · Tốc độ theo byte mỗi giây",
+                            "↑ Sent by server · ↓ Received by server · Bytes per second",
+                        ));
+                        if self.dirty
+                            && button(
+                                ui,
+                                Icon::Save,
+                                lang.text("Lưu cấu hình", "Save settings"),
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                        {
+                            self.save();
+                        }
+                    },
+                );
+            };
+            if ui.available_width() < 620.0 {
+                server_status(ui);
+                ui.add_space(6.0);
+                ui.horizontal(controls);
+            } else {
+                ui.horizontal(|ui| {
+                    server_status(ui);
+                    controls(ui);
                 });
-            });
+            }
         });
     }
 }
@@ -1384,7 +1519,8 @@ impl eframe::App for App {
         self.poll_server();
         #[cfg(windows)]
         self.sync_tray();
-        if self.server.is_some() {
+        if let Some(server) = &self.server {
+            self.speed.sample(server);
             ctx.request_repaint_after(if self.after_stop.is_some() {
                 Duration::from_millis(50)
             } else {

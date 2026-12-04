@@ -1,3 +1,8 @@
+mod traffic;
+
+use traffic::Traffic;
+pub use traffic::TrafficTotals;
+
 use crate::config::{Config, Language, ShareKind};
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -428,6 +433,7 @@ pub struct Server {
     mdns: Option<Mdns>,
     pub finished: mpsc::Receiver<Result<()>>,
     pub transfers: crate::transfer::Transfers,
+    traffic: Traffic,
 }
 
 impl Drop for Server {
@@ -578,16 +584,20 @@ impl Server {
         let router = Router::new().fallback(serve).with_state(state);
         let handle = Handle::new();
         let server_handle = handle.clone();
+        let traffic = Traffic::default();
+        let acceptor = traffic.clone();
         let (sender, finished) = mpsc::channel();
         runtime.spawn(async move {
             let result = async {
                 if let Some(tls) = tls {
                     axum_server::from_tcp_rustls(listener, tls)?
+                        .map(|tls| tls.acceptor(acceptor))
                         .handle(server_handle)
                         .serve(router.into_make_service())
                         .await?;
                 } else {
                     axum_server::from_tcp(listener)?
+                        .acceptor(acceptor)
                         .handle(server_handle)
                         .serve(router.into_make_service())
                         .await?;
@@ -607,7 +617,12 @@ impl Server {
             mdns,
             finished,
             transfers,
+            traffic,
         })
+    }
+
+    pub fn traffic_totals(&self) -> TrafficTotals {
+        self.traffic.totals()
     }
 
     pub fn rename_host(&mut self, hostname: &str, https: bool, lang: Language) -> Result<()> {
