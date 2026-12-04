@@ -1,51 +1,51 @@
+mod style;
+
 use crate::{
-    config::{Config, Share, ShareKind},
+    config::{Config, Share, ShareKind, Theme},
     server::{self, Log, Server},
 };
 use anyhow::{Context as _, Result};
 use eframe::egui::{
-    self, Align, Color32, Context, CursorIcon, FontData, FontFamily, FontId, Frame, Layout, Margin,
-    RichText, Stroke, TextEdit, Ui, Vec2,
+    self, Align, Color32, Context, CursorIcon, Frame, Layout, Margin, RichText, TextEdit, Ui, Vec2,
 };
 #[cfg(windows)]
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
+use style::{ButtonStyle, Icon, Palette, button, card, heading, title};
 use tokio::runtime::Runtime;
-
-const INK: Color32 = Color32::from_rgb(22, 38, 59);
-const MUTED: Color32 = Color32::from_rgb(85, 105, 130);
-const BLUE: Color32 = Color32::from_rgb(26, 92, 196);
-const BG: Color32 = Color32::from_rgb(243, 247, 252);
-const LINE: Color32 = Color32::from_rgb(218, 227, 239);
-const PALE: Color32 = Color32::from_rgb(230, 240, 255);
-const GREEN: Color32 = Color32::from_rgb(10, 111, 78);
-const ERROR: Color32 = Color32::from_rgb(156, 40, 40);
 
 pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1060.0, 730.0])
-        .with_min_inner_size([820.0, 580.0]);
+        .with_inner_size([1080.0, 740.0])
+        .with_min_inner_size([820.0, 560.0]);
     #[cfg(windows)]
     let viewport = viewport
         .with_icon(crate::tray::icon_data()?)
         .with_visible(!start_in_tray);
     eframe::run_native(
-        "MiniTranfer",
+        crate::APP_NAME,
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
         Box::new(move |cc| {
-            theme(&cc.egui_ctx);
+            style::install(&cc.egui_ctx);
             let mut app = App::new(runtime);
+            apply_theme(&cc.egui_ctx, app.config.theme);
             if app.config.start_server_on_launch.unwrap_or(start_in_tray) && app.notice.is_none() {
                 app.toggle_server();
             }
             #[cfg(windows)]
             let app = {
+                match crate::tray::restore_autostart() {
+                    Ok(enabled) => app.windows_autostart = enabled,
+                    Err(error) => {
+                        app.report(error.context("Không đọc được khởi động cùng Windows"))
+                    }
+                }
                 let app = Rc::new(RefCell::new(app));
                 app.borrow_mut()
                     .init_tray(cc, Rc::downgrade(&app), start_in_tray);
@@ -57,63 +57,13 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
     .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-fn theme(ctx: &Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for (name, bytes) in [
-        (
-            "Noto",
-            include_bytes!("../assets/NotoSans-Regular.ttf").as_slice(),
-        ),
-        (
-            "Noto Bold",
-            include_bytes!("../assets/NotoSans-Bold.ttf").as_slice(),
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
-    }
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "Noto".into());
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .push("Noto".into());
-    fonts.families.insert(
-        FontFamily::Name("Title".into()),
-        vec!["Noto Bold".into(), "Noto".into()],
-    );
-    ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Light);
-    let mut visuals = egui::Visuals::light();
-    visuals.override_text_color = Some(INK);
-    visuals.panel_fill = BG;
-    visuals.window_fill = Color32::WHITE;
-    visuals.extreme_bg_color = Color32::WHITE;
-    visuals.selection.bg_fill = PALE;
-    visuals.selection.stroke = Stroke::new(1.0_f32, BLUE);
-    visuals.widgets.inactive.bg_fill = Color32::WHITE;
-    visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    visuals.widgets.hovered.weak_bg_fill = PALE;
-    visuals.widgets.hovered.bg_fill = PALE;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BLUE);
-    ctx.set_visuals_of(egui::Theme::Light, visuals);
-    ctx.style_mut_of(egui::Theme::Light, |style| {
-        style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        style.spacing.button_padding = Vec2::new(13.0, 7.0);
-        for (kind, size) in [
-            (egui::TextStyle::Body, 14.0),
-            (egui::TextStyle::Button, 14.0),
-            (egui::TextStyle::Small, 12.0),
-        ] {
-            style.text_styles.insert(kind, FontId::proportional(size));
-        }
+fn apply_theme(ctx: &Context, theme: Theme) {
+    ctx.set_theme(match theme {
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+        Theme::System => egui::ThemePreference::System,
     });
+    ctx.request_repaint();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,6 +72,7 @@ enum Page {
     Transfer,
     Shares,
     Logs,
+    Settings,
 }
 
 impl Page {
@@ -130,7 +81,28 @@ impl Page {
             Self::Server => "Kết nối",
             Self::Transfer => "Truyền tệp",
             Self::Shares => "Thư mục chia sẻ",
-            Self::Logs => "Nhật ký hoạt động",
+            Self::Logs => "Nhật ký",
+            Self::Settings => "Cài đặt",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Server => Icon::Server,
+            Self::Transfer => Icon::Transfer,
+            Self::Shares => Icon::Folder,
+            Self::Logs => Icon::Logs,
+            Self::Settings => Icon::Settings,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Server => "Địa chỉ, giao thức và quyền truy cập máy chủ WebDAV.",
+            Self::Transfer => "Gửi và nhận tệp bằng mã QR trên cùng mạng Wi-Fi.",
+            Self::Shares => "Quản lý các thư mục phục vụ qua WebDAV.",
+            Self::Logs => "Theo dõi các yêu cầu máy chủ trong phiên hiện tại.",
+            Self::Settings => "Cá nhân hóa giao diện và hành vi khi mở ứng dụng.",
         }
     }
 }
@@ -147,6 +119,12 @@ struct TransferQr {
     texture: egui::TextureHandle,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterStop {
+    StayStopped,
+    Restart,
+}
+
 struct App {
     runtime: Runtime,
     config: Config,
@@ -157,7 +135,7 @@ struct App {
     transfer_mode: TransferMode,
     send_files: Vec<PathBuf>,
     send_qr: Option<TransferQr>,
-    stopping: bool,
+    after_stop: Option<AfterStop>,
     dirty: bool,
     page: Page,
     show_password: bool,
@@ -191,7 +169,7 @@ impl App {
             transfer_mode: TransferMode::Receive,
             send_files: Vec::new(),
             send_qr: None,
-            stopping: false,
+            after_stop: None,
             dirty: false,
             page: Page::Server,
             show_password: false,
@@ -200,7 +178,7 @@ impl App {
             #[cfg(windows)]
             tray_status: None,
             #[cfg(windows)]
-            windows_autostart: crate::tray::autostart_enabled(),
+            windows_autostart: false,
         }
     }
 
@@ -224,24 +202,38 @@ impl App {
     }
 
     fn toggle_server(&mut self) {
-        if self.stopping {
+        if self.after_stop.is_some() {
+            return;
+        }
+        if self.server.is_some() {
+            self.stop_server(AfterStop::StayStopped);
+        } else {
+            self.start_server();
+        }
+    }
+
+    fn start_server(&mut self) {
+        match Server::start(&self.config, &self.runtime, self.log.clone()) {
+            Ok(server) => {
+                self.server = Some(server);
+                self.save();
+            }
+            Err(error) => self.report(error),
+        }
+    }
+
+    fn stop_server(&mut self, after_stop: AfterStop) {
+        if self.after_stop.is_some() {
             return;
         }
         if let Some(server) = &self.server {
             server.stop();
-            self.stopping = true;
+            self.after_stop = Some(after_stop);
+            self.notice = None;
             self.transfer_qr = None;
             self.send_qr = None;
             if self.page == Page::Transfer {
                 self.page = Page::Server;
-            }
-        } else {
-            match Server::start(&self.config, &self.runtime, self.log.clone()) {
-                Ok(server) => {
-                    self.server = Some(server);
-                    self.save();
-                }
-                Err(error) => self.report(error),
             }
         }
     }
@@ -259,14 +251,23 @@ impl App {
             });
         if let Some(outcome) = outcome {
             self.server = None;
-            self.stopping = false;
+            let restart = self.after_stop.take() == Some(AfterStop::Restart);
             self.transfer_qr = None;
             self.send_qr = None;
             if self.page == Page::Transfer {
                 self.page = Page::Server;
             }
             match outcome {
-                Ok(()) => self.log.add("Máy chủ đã dừng"),
+                Ok(()) => {
+                    self.log.add("Máy chủ đã dừng");
+                    if restart {
+                        self.start_server();
+                        if self.server.is_some() && self.notice.as_ref().is_some_and(|(ok, _)| *ok)
+                        {
+                            self.notice = Some((true, "Đã khởi động lại máy chủ.".into()));
+                        }
+                    }
+                }
                 Err(error) => self.report(error),
             }
         }
@@ -302,7 +303,6 @@ impl App {
         })();
         match tray {
             Ok(tray) => {
-                tray.set_sleep(self.config.prevent_sleep);
                 self.tray = Some(tray);
                 if autostart
                     && (self.config.start_server_on_launch == Some(false) || self.server.is_some())
@@ -328,6 +328,9 @@ impl App {
         use crate::tray::{self, Action};
         match action {
             Action::Open => {}
+            Action::Settings => {
+                self.page = Page::Settings;
+            }
             Action::Hide => {
                 if self.dirty {
                     self.save();
@@ -335,34 +338,13 @@ impl App {
                 return true;
             }
             Action::Toggle => self.toggle_server(),
+            Action::Refresh => self.stop_server(AfterStop::Restart),
             Action::Poll => self.poll_server(),
-            Action::Autostart(enabled) => {
-                if let Err(error) = tray::set_autostart(enabled) {
-                    self.report(error);
-                    return false;
-                }
-                self.windows_autostart = enabled;
-            }
-            Action::Sleep(enabled) => {
-                if let Err(error) =
-                    tray::prevent_sleep(enabled && self.server.is_some() && !self.stopping)
-                {
-                    self.report(error);
-                    return false;
-                }
-                self.config.prevent_sleep = enabled;
-                if let Some(tray) = &self.tray {
-                    tray.set_sleep(enabled);
-                }
-                self.dirty = true;
-                if !self.save() {
-                    return false;
-                }
-            }
             Action::Quit => {
                 if self.dirty && !self.save() {
                     return false;
                 }
+                self.after_stop = None;
                 if let Some(server) = &self.server {
                     server.stop();
                 }
@@ -376,7 +358,7 @@ impl App {
 
     #[cfg(windows)]
     fn sync_tray(&mut self) {
-        let status = (self.server.is_some(), self.stopping);
+        let status = (self.server.is_some(), self.after_stop.is_some());
         if self.tray_status == Some(status) {
             return;
         }
@@ -389,6 +371,26 @@ impl App {
                 self.report(error);
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn set_windows_autostart(&mut self, enabled: bool) {
+        match crate::tray::set_autostart(enabled) {
+            Ok(()) => self.windows_autostart = enabled,
+            Err(error) => self.report(error.context("Không cập nhật được khởi động cùng Windows")),
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_prevent_sleep(&mut self, enabled: bool) {
+        let active = self.server.is_some() && self.after_stop.is_none();
+        if let Err(error) = crate::tray::prevent_sleep(enabled && active) {
+            self.report(error);
+            return;
+        }
+        self.config.prevent_sleep = enabled;
+        self.dirty = true;
+        self.save();
     }
 
     fn apply_local_name(&mut self) {
@@ -425,6 +427,7 @@ impl App {
     }
 
     fn server_page(&mut self, ui: &mut Ui) {
+        let palette = Palette::get(ui);
         let ip = self.config.lan.then(server::local_ip).flatten();
         let host = self.config.hostname().ok().flatten();
         let endpoint = self.url(
@@ -435,18 +438,25 @@ impl App {
         );
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(title("Điểm kết nối", 17.0));
+                heading(ui, Icon::Link, "Địa chỉ WebDAV", 17.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Sao chép URL").pointer().clicked() {
+                    if button(ui, Icon::Copy, "Sao chép URL", ButtonStyle::Secondary).clicked() {
                         ui.ctx().copy_text(endpoint.clone());
                     }
                 });
             });
-            ui.label(RichText::new(endpoint).monospace().size(17.0).color(BLUE));
+            ui.label(
+                RichText::new(endpoint)
+                    .monospace()
+                    .size(17.0)
+                    .color(palette.accent),
+            );
             if let (Some(_), Some(ip)) = (&host, ip) {
                 let fallback = self.url(&ip.to_string());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Địa chỉ IP phụ: {fallback}")).color(MUTED));
+                    ui.label(
+                        RichText::new(format!("Địa chỉ IP phụ: {fallback}")).color(palette.muted),
+                    );
                     if ui.button("Sao chép IP").pointer().clicked() {
                         ui.ctx().copy_text(fallback);
                     }
@@ -459,50 +469,12 @@ impl App {
             } else {
                 "Chỉ cho phép kết nối từ máy này."
             };
-            ui.label(RichText::new(access).color(MUTED));
-        });
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.label(title("Tùy chỉnh", 17.0));
-            let mut start = self.config.start_server_on_launch.unwrap_or(false);
-            if ui
-                .checkbox(&mut start, "Khởi chạy server khi mở chương trình")
-                .pointer()
-                .changed()
-            {
-                self.config.start_server_on_launch = Some(start);
-                self.dirty = true;
-                self.save();
-            }
-            #[cfg(windows)]
-            {
-                let mut autostart = self.windows_autostart;
-                if ui
-                    .checkbox(&mut autostart, "Khởi động cùng Windows")
-                    .pointer()
-                    .changed()
-                {
-                    self.tray_action(crate::tray::Action::Autostart(autostart));
-                }
-                let mut sleep = self.config.prevent_sleep;
-                if ui
-                    .checkbox(&mut sleep, "Chống máy tính ngủ khi máy chủ đang chạy")
-                    .pointer()
-                    .changed()
-                {
-                    self.tray_action(crate::tray::Action::Sleep(sleep));
-                }
-            }
-            #[cfg(not(windows))]
-            ui.add_enabled_ui(false, |ui| {
-                ui.checkbox(&mut false, "Khởi động cùng Windows");
-                ui.checkbox(&mut false, "Chống máy tính ngủ khi máy chủ đang chạy");
-            });
+            ui.label(RichText::new(access).color(palette.muted));
         });
         ui.add_space(12.0);
         card(ui, |ui| {
             if self.config.lan {
-                ui.add_enabled_ui(!self.stopping, |ui| {
+                ui.add_enabled_ui(self.after_stop.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Tên WebDAV trong LAN");
                         let field = ui.add(
@@ -524,7 +496,7 @@ impl App {
                 ui.separator();
             }
             ui.add_enabled_ui(self.server.is_none(), |ui| {
-                ui.label(title("Kết nối và xác thực", 17.0));
+                heading(ui, Icon::Shield, "Kết nối và xác thực", 17.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Giao thức");
                     self.dirty |= ui
@@ -548,7 +520,7 @@ impl App {
                 if self.config.lan && !self.config.https {
                     ui.label(
                         RichText::new("HTTP gửi thông tin đăng nhập qua mạng mà không mã hóa.")
-                            .color(ERROR),
+                            .color(palette.error),
                     );
                 }
                 if self.config.https {
@@ -630,13 +602,104 @@ impl App {
         }
     }
 
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let palette = Palette::get(ui);
+        card(ui, |ui| {
+            heading(ui, Icon::Monitor, "Giao diện", 17.0);
+            ui.label(
+                RichText::new("Chọn cách hiển thị cho cửa sổ Tranferit.").color(palette.muted),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (theme, icon, label) in [
+                    (Theme::Light, Icon::Sun, "Sáng"),
+                    (Theme::Dark, Icon::Moon, "Tối"),
+                    (Theme::System, Icon::Monitor, "Hệ thống"),
+                ] {
+                    let selected = self.config.theme == theme;
+                    if button(ui, icon, label, ButtonStyle::Choice { selected }).clicked()
+                        && !selected
+                    {
+                        self.config.theme = theme;
+                        self.dirty = true;
+                        apply_theme(ui.ctx(), theme);
+                        self.save();
+                    }
+                }
+            });
+        });
+        ui.add_space(5.0);
+        card(ui, |ui| {
+            heading(ui, Icon::Play, "Khởi động và nguồn điện", 17.0);
+            #[cfg(windows)]
+            {
+                let mut autostart = self.windows_autostart;
+                if ui
+                    .checkbox(&mut autostart, "Khởi động cùng Windows")
+                    .pointer()
+                    .changed()
+                {
+                    self.set_windows_autostart(autostart);
+                }
+                ui.label(
+                    RichText::new("Mở Tranferit trong khay hệ thống khi đăng nhập Windows.")
+                        .color(palette.muted),
+                );
+                ui.separator();
+            }
+            #[cfg(windows)]
+            let legacy_autostart = self.windows_autostart;
+            #[cfg(not(windows))]
+            let legacy_autostart = false;
+            let mut start = self
+                .config
+                .start_server_on_launch
+                .unwrap_or(legacy_autostart);
+            if ui
+                .checkbox(&mut start, "Tự khởi động máy chủ khi mở Tranferit")
+                .pointer()
+                .changed()
+            {
+                self.config.start_server_on_launch = Some(start);
+                self.dirty = true;
+                self.save();
+            }
+            ui.label(
+                RichText::new("Dùng cấu hình WebDAV đã lưu để khởi động máy chủ.")
+                    .color(palette.muted),
+            );
+            #[cfg(windows)]
+            {
+                ui.separator();
+                let mut sleep = self.config.prevent_sleep;
+                if ui
+                    .checkbox(&mut sleep, "Chống máy tính ngủ khi máy chủ chạy")
+                    .pointer()
+                    .changed()
+                {
+                    self.set_prevent_sleep(sleep);
+                }
+            }
+            #[cfg(not(windows))]
+            ui.label(
+                RichText::new("Khởi động cùng Windows và chống ngủ có trên bản Windows.")
+                    .color(palette.muted),
+            );
+        });
+    }
+
     fn transfer_page(&mut self, ui: &mut Ui) {
+        let palette = Palette::get(ui);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.transfer_mode, TransferMode::Receive, "Nhận tệp")
-                    .pointer();
-                ui.selectable_value(&mut self.transfer_mode, TransferMode::Send, "Gửi tệp")
-                    .pointer();
+                for (mode, icon, label) in [
+                    (TransferMode::Receive, Icon::Download, "Nhận tệp"),
+                    (TransferMode::Send, Icon::Upload, "Gửi tệp"),
+                ] {
+                    let selected = self.transfer_mode == mode;
+                    if button(ui, icon, label, ButtonStyle::Choice { selected }).clicked() {
+                        self.transfer_mode = mode;
+                    }
+                }
             });
             ui.separator();
             if !self.config.lan {
@@ -644,7 +707,8 @@ impl App {
                 return;
             }
             if self.transfer_mode == TransferMode::Send {
-                if ui.button("Chọn tệp gửi").pointer().clicked() {
+                if button(ui, Icon::Upload, "Chọn tệp gửi", ButtonStyle::Secondary).clicked()
+                {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                         if let Some(server) = &self.server {
                             server.transfers.revoke_outgoing();
@@ -663,7 +727,7 @@ impl App {
                 }
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(title("Thư mục lưu tệp", 17.0));
+                    heading(ui, Icon::Folder, "Thư mục lưu tệp", 17.0);
                     if ui.button("Chọn thư mục").pointer().clicked() {
                         let mut picker = rfd::FileDialog::new();
                         if self.config.transfer_dir.is_dir() {
@@ -682,15 +746,16 @@ impl App {
                     }
                 });
                 if self.config.transfer_dir.as_os_str().is_empty() {
-                    ui.label(RichText::new("Chọn nơi lưu để tạo mã QR.").color(MUTED));
+                    ui.label(RichText::new("Chọn nơi lưu để tạo mã QR.").color(palette.muted));
                     return;
                 }
                 ui.label(
-                    RichText::new(self.config.transfer_dir.display().to_string()).color(MUTED),
+                    RichText::new(self.config.transfer_dir.display().to_string())
+                        .color(palette.muted),
                 );
             }
             ui.separator();
-            if ui.button("Tạo mã QR mới").pointer().clicked() {
+            if button(ui, Icon::Qr, "Tạo mã QR mới", ButtonStyle::Secondary).clicked() {
                 self.create_transfer_qr(ui.ctx());
             }
             let (qr, instruction) = match self.transfer_mode {
@@ -713,8 +778,9 @@ impl App {
                     * qr.texture.size()[0] as f32;
                 ui.image((qr.texture.id(), Vec2::splat(side)));
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Mã có hiệu lực trong 10 phút.").color(MUTED));
-                    if ui.button("Sao chép liên kết").pointer().clicked() {
+                    ui.label(RichText::new("Mã có hiệu lực trong 10 phút.").color(palette.muted));
+                    if button(ui, Icon::Copy, "Sao chép liên kết", ButtonStyle::Secondary).clicked()
+                    {
                         ui.ctx().copy_text(qr.url.clone());
                     }
                 });
@@ -723,12 +789,13 @@ impl App {
     }
 
     fn shares_page(&mut self, ui: &mut Ui) {
+        let palette = Palette::get(ui);
         card(ui, |ui| {
             ui.add_enabled_ui(self.server.is_none(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(title("Danh sách thư mục",17.0));
+                    heading(ui, Icon::Folder, "Danh sách thư mục", 17.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("+ Thêm thư mục").pointer().clicked() {
+                        if button(ui, Icon::Plus, "Thêm thư mục", ButtonStyle::Secondary).clicked() {
                             if let Some(path) = rfd::FileDialog::new().pick_folder() {
                                 let stem = path.file_name().unwrap_or_default().to_string_lossy()
                                     .chars().map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' })
@@ -747,9 +814,9 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new("Media · WebDAV thông thường     Document · Thư viện lưới và bảng trong trình duyệt").color(MUTED));
+                ui.label(RichText::new("Media · WebDAV thông thường     Document · Thư viện lưới và bảng trong trình duyệt").color(palette.muted));
                 if self.config.folders.is_empty() {
-                    ui.label(RichText::new("Chưa có thư mục chia sẻ.").color(MUTED));
+                    ui.label(RichText::new("Chưa có thư mục chia sẻ.").color(palette.muted));
                 }
                 let mut remove = None;
                 for (index,share) in self.config.folders.iter_mut().enumerate() {
@@ -772,9 +839,9 @@ impl App {
                                     self.dirty = true;
                                 }
                             }
-                            if ui.button(RichText::new("Bỏ chia sẻ").color(ERROR)).pointer().clicked() { remove = Some(index); }
+                            if ui.button(RichText::new("Bỏ chia sẻ").color(palette.error)).pointer().clicked() { remove = Some(index); }
                         });
-                        ui.label(RichText::new(share.path.display().to_string()).color(MUTED));
+                        ui.label(RichText::new(share.path.display().to_string()).color(palette.muted));
                     });
                 }
                 if let Some(index) = remove { self.config.folders.remove(index); self.dirty = true; }
@@ -783,21 +850,22 @@ impl App {
     }
 
     fn logs_page(&self, ui: &mut Ui) {
+        let palette = Palette::get(ui);
         card(ui, |ui| {
             let logs = self.log.entries();
             ui.horizontal(|ui| {
-                ui.label(title("Yêu cầu trong phiên này", 17.0));
+                heading(ui, Icon::Logs, "Yêu cầu trong phiên này", 17.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Xóa nhật ký").pointer().clicked() {
                         self.log.clear();
                     }
-                    if ui.button("Sao chép").pointer().clicked() {
+                    if button(ui, Icon::Copy, "Sao chép", ButtonStyle::Secondary).clicked() {
                         ui.ctx().copy_text(logs.join("\n"));
                     }
                 });
             });
             if logs.is_empty() {
-                ui.label(RichText::new("Chưa có hoạt động.").color(MUTED));
+                ui.label(RichText::new("Chưa có hoạt động.").color(palette.muted));
             } else {
                 let text = logs
                     .iter()
@@ -829,71 +897,46 @@ impl eframe::App for DesktopApp {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.poll_server();
-        #[cfg(windows)]
-        self.sync_tray();
-        if self.server.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(350));
-        }
-        egui::TopBottomPanel::top("header")
+impl App {
+    fn sidebar(&mut self, ctx: &Context, palette: Palette) {
+        egui::SidePanel::left("navigation")
+            .exact_width(196.0)
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
-                    .inner_margin(Margin::symmetric(22, 15))
-                    .stroke(Stroke::new(1.0_f32, LINE)),
+                    .fill(palette.sidebar)
+                    .inner_margin(Margin::symmetric(14, 22)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    Frame::new()
-                        .fill(BLUE)
-                        .corner_radius(9)
-                        .inner_margin(Margin::symmetric(9, 5))
-                        .show(ui, |ui| {
-                            ui.label(title("M", 19.0).color(Color32::WHITE));
-                        });
-                    ui.label(title("MiniTranfer", 21.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (text, fill, color) = if self.stopping {
-                            ("Đang dừng", PALE, BLUE)
-                        } else if self.server.is_some() {
-                            ("Đang chạy", Color32::from_rgb(224, 246, 237), GREEN)
-                        } else {
-                            ("Đã dừng", BG, MUTED)
-                        };
-                        Frame::new()
-                            .fill(fill)
-                            .corner_radius(6)
-                            .inner_margin(Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.label(title(text, 13.0).color(color));
-                            });
-                    });
+                    Icon::Transfer.badge(ui, 38.0, palette.primary, palette.primary_text);
+                    ui.label(title(crate::APP_NAME, 23.0).color(palette.text));
                 });
-            });
-        egui::SidePanel::left("navigation")
-            .exact_width(190.0)
-            .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(Color32::WHITE)
-                    .inner_margin(Margin::symmetric(13, 20)),
-            )
-            .show(ctx, |ui| {
-                for page in [Page::Server, Page::Transfer, Page::Shares, Page::Logs] {
+                ui.add_space(25.0);
+                for page in [
+                    Page::Server,
+                    Page::Transfer,
+                    Page::Shares,
+                    Page::Logs,
+                    Page::Settings,
+                ] {
                     let selected = self.page == page;
-                    let button = egui::Button::new(title(page.title(), 13.0).color(if selected {
-                        BLUE
-                    } else {
-                        MUTED
-                    }))
-                    .fill(if selected { PALE } else { Color32::WHITE })
-                    .stroke(Stroke::NONE)
-                    .min_size(Vec2::new(ui.available_width(), 38.0));
-                    let enabled =
-                        page != Page::Transfer || (self.server.is_some() && !self.stopping);
-                    if ui.add_enabled(enabled, button).pointer().clicked() {
+                    let enabled = page != Page::Transfer
+                        || (self.server.is_some() && self.after_stop.is_none());
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            button(
+                                ui,
+                                page.icon(),
+                                page.title(),
+                                ButtonStyle::Navigation { selected },
+                            )
+                        })
+                        .inner;
+                    let response =
+                        response.on_disabled_hover_text("Khởi động máy chủ để truyền tệp.");
+                    if response.clicked() && !selected {
                         self.page = page;
                         self.notice = None;
                         if page == Page::Transfer
@@ -907,68 +950,123 @@ impl eframe::App for App {
                     }
                 }
             });
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::same(24)))
-            .show(ctx, |ui| {
+    }
+
+    fn server_controls(&mut self, ui: &mut Ui, palette: Palette) {
+        let running = self.server.is_some();
+        let idle = self.after_stop.is_none();
+        let (status, fill, color) = match self.after_stop {
+            Some(AfterStop::Restart) => ("Đang khởi động lại", palette.tint, palette.accent),
+            Some(AfterStop::StayStopped) => ("Đang dừng", palette.tint, palette.accent),
+            None if running => ("Đang chạy", palette.success_tint, palette.success),
+            None => ("Đã dừng", palette.field, palette.muted),
+        };
+        let (toggle_icon, toggle_label) = if running {
+            (Icon::Stop, "Dừng máy chủ")
+        } else {
+            (Icon::Play, "Khởi động")
+        };
+
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(title(self.page.title(), 25.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if self.stopping {
-                            "Đang dừng…"
-                        } else if self.server.is_some() {
-                            "Dừng máy chủ"
-                        } else {
-                            "Khởi động"
-                        };
-                        let button = egui::Button::new(title(label, 14.0).color(Color32::WHITE))
-                            .fill(BLUE)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(7);
-                        if ui.add_enabled(!self.stopping, button).pointer().clicked() {
-                            self.toggle_server();
-                        }
-                        if ui
-                            .add_enabled(self.dirty, egui::Button::new("Lưu cấu hình"))
-                            .pointer()
-                            .clicked()
-                        {
-                            self.save();
-                        }
+                    Icon::Server.badge(ui, 40.0, fill, color);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(title("Máy chủ WebDAV", 15.0));
+                        ui.label(RichText::new(status).size(13.0).color(color));
                     });
                 });
-                ui.add_space(7.0);
-                if let Some((ok, message)) = &self.notice {
-                    ui.label(RichText::new(message).color(if *ok { GREEN } else { ERROR }));
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled_ui(idle, |ui| {
+                            button(ui, toggle_icon, toggle_label, ButtonStyle::Primary)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.toggle_server();
+                    }
+                    let refresh = ui
+                        .add_enabled_ui(running && idle, |ui| {
+                            button(ui, Icon::Refresh, "Refresh", ButtonStyle::Secondary)
+                        })
+                        .inner;
+                    if refresh
+                        .on_hover_text("Khởi động lại máy chủ và hủy các mã QR hiện tại.")
+                        .on_disabled_hover_text("Refresh dùng khi máy chủ đang chạy.")
+                        .clicked()
+                    {
+                        self.stop_server(AfterStop::Restart);
+                    }
+                    if self.dirty
+                        && button(ui, Icon::Save, "Lưu cấu hình", ButtonStyle::Secondary).clicked()
+                    {
+                        self.save();
+                    }
+                });
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.poll_server();
+        #[cfg(windows)]
+        self.sync_tray();
+        if self.server.is_some() {
+            ctx.request_repaint_after(if self.after_stop.is_some() {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_millis(350)
+            });
+        }
+        let palette = Palette::for_context(ctx);
+        self.sidebar(ctx, palette);
+        if let Some((ok, message)) = &self.notice {
+            egui::TopBottomPanel::bottom("notice")
+                .frame(
+                    Frame::new()
+                        .fill(palette.canvas)
+                        .inner_margin(Margin::symmetric(24, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(message).color(if *ok {
+                        palette.success
+                    } else {
+                        palette.error
+                    }));
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(palette.canvas)
+                    .inner_margin(Margin::symmetric(24, 21)),
+            )
+            .show(ctx, |ui| {
+                heading(ui, self.page.icon(), self.page.title(), 27.0);
+                ui.label(RichText::new(self.page.description()).color(palette.muted));
+                ui.add_space(6.0);
+                self.server_controls(ui, palette);
+                ui.add_space(5.0);
                 egui::ScrollArea::vertical()
+                    .id_salt(self.page.title())
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Server => self.server_page(ui),
                         Page::Transfer => self.transfer_page(ui),
                         Page::Shares => self.shares_page(ui),
                         Page::Logs => self.logs_page(ui),
+                        Page::Settings => self.settings_page(ui),
                     });
             });
     }
 }
 
-fn title(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).font(FontId::new(size, FontFamily::Name("Title".into())))
-}
-
-fn card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    Frame::new()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, LINE))
-        .corner_radius(11)
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            contents(ui);
-        });
-}
-
 fn choose_file(ui: &mut Ui, label: &str, path: &mut PathBuf) -> bool {
+    let palette = Palette::get(ui);
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         if ui.button(label).pointer().clicked() {
@@ -978,7 +1076,7 @@ fn choose_file(ui: &mut Ui, label: &str, path: &mut PathBuf) -> bool {
             }
         }
         if !path.as_os_str().is_empty() {
-            ui.label(RichText::new(path.display().to_string()).color(MUTED));
+            ui.label(RichText::new(path.display().to_string()).color(palette.muted));
         }
     });
     changed

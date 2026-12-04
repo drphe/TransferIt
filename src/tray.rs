@@ -27,10 +27,10 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 #[derive(Clone, Copy)]
 pub enum Action {
     Open,
+    Settings,
     Hide,
     Toggle,
-    Autostart(bool),
-    Sleep(bool),
+    Refresh,
     Quit,
     Poll,
 }
@@ -41,7 +41,6 @@ struct State {
     icon: HICON,
     taskbar_created: u32,
     server: Cell<(bool, bool)>,
-    sleep: Cell<bool>,
     hidden: Cell<bool>,
     quitting: Cell<bool>,
     subclass_set: Cell<bool>,
@@ -58,7 +57,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 pub fn icon_data() -> Result<egui::IconData> {
     let rgba = image::load_from_memory_with_format(
-        include_bytes!("../icon.ico"),
+        include_bytes!("../assets/tranferit.ico"),
         image::ImageFormat::Ico,
     )?
     .into_rgba8();
@@ -72,7 +71,7 @@ pub fn icon_data() -> Result<egui::IconData> {
 
 impl Tray {
     pub fn new(main: HWND, callback: impl Fn(Action) -> bool + 'static) -> Result<Self> {
-        let class = wide("MiniWebDavTray");
+        let class = wide("TranferitTray");
         // Win32 receives callbacks on the same UI thread. Tray owns their state.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -84,7 +83,6 @@ impl Tray {
                 icon,
                 taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                 server: Cell::new((false, false)),
-                sleep: Cell::new(false),
                 hidden: Cell::new(false),
                 quitting: Cell::new(false),
                 subclass_set: Cell::new(false),
@@ -138,10 +136,6 @@ impl Tray {
         unsafe { ShowWindow(self.state.main, SW_HIDE) };
     }
 
-    pub fn set_sleep(&self, enabled: bool) {
-        self.state.sleep.set(enabled);
-    }
-
     pub fn sync(&self, running: bool, stopping: bool) {
         self.state.server.set((running, stopping));
         notify(self.hwnd, &self.state, NIM_MODIFY);
@@ -182,7 +176,7 @@ fn notify(hwnd: HWND, state: &State, operation: u32) -> bool {
         hIcon: state.icon,
         ..Default::default()
     };
-    let tip = wide(&format!("MiniTranfer — {status}"));
+    let tip = wide(&format!("{} — {status}", crate::APP_NAME));
     data.szTip[..tip.len()].copy_from_slice(&tip);
     unsafe { Shell_NotifyIconW(operation, &data) != 0 }
 }
@@ -194,9 +188,6 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
             return None;
         }
         let (running, stopping) = state.server.get();
-        let auto = autostart_enabled();
-        let sleep = state.sleep.get();
-        let check = |enabled| if enabled { MF_CHECKED } else { MF_UNCHECKED };
         let items = [
             (MF_STRING, 1, "Cài đặt…"),
             (
@@ -208,11 +199,17 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
                     "Khởi động máy chủ"
                 },
             ),
+            (
+                if running && !stopping {
+                    MF_STRING
+                } else {
+                    MF_GRAYED
+                },
+                3,
+                "Refresh — Khởi động lại máy chủ",
+            ),
             (MF_SEPARATOR, 0, ""),
-            (check(auto), 3, "Tự khởi động cùng Windows"),
-            (check(sleep), 4, "Chống Sleep khi đang chạy"),
-            (MF_SEPARATOR, 0, ""),
-            (MF_STRING, 5, "Thoát"),
+            (MF_STRING, 4, "Thoát"),
         ];
         for (flags, id, label) in items {
             AppendMenuW(menu, flags, id, wide(label).as_ptr());
@@ -232,11 +229,10 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match command {
-            1 => Some(Action::Open),
+            1 => Some(Action::Settings),
             2 => Some(Action::Toggle),
-            3 => Some(Action::Autostart(!auto)),
-            4 => Some(Action::Sleep(!sleep)),
-            5 => Some(Action::Quit),
+            3 => Some(Action::Refresh),
+            4 => Some(Action::Quit),
             _ => None,
         }
     }
@@ -307,7 +303,7 @@ unsafe extern "system" fn window_proc(
                 };
                 if let Some(action) = action {
                     let accepted = (state.callback)(action);
-                    if matches!(action, Action::Open) || !accepted {
+                    if matches!(action, Action::Open | Action::Settings) || !accepted {
                         state.hidden.set(false);
                         ShowWindow(state.main, SW_RESTORE);
                         SetForegroundWindow(state.main);
@@ -326,32 +322,53 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-fn autostart_command() -> Result<OsString> {
+fn launch_command(executable: &std::path::Path) -> OsString {
     let mut command = OsString::from("\"");
-    command.push(std::env::current_exe()?);
+    command.push(executable);
     command.push("\" --tray");
-    Ok(command)
+    command
 }
 
-pub fn autostart_enabled() -> bool {
-    let Ok(expected) = autostart_command() else {
-        return false;
+pub fn restore_autostart() -> Result<bool> {
+    let executable = std::env::current_exe()?;
+    let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY) {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
     };
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(RUN_KEY)
-        .and_then(|key| key.get_value::<OsString, _>(RUN_NAME))
-        .is_ok_and(|value| {
-            value
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&expected.to_string_lossy())
-        })
+    let current: OsString = match key.get_value(RUN_NAME) {
+        Ok(command) => command,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let matches = |command: OsString| {
+        current
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&command.to_string_lossy())
+    };
+    if matches(launch_command(&executable)) {
+        return Ok(true);
+    }
+
+    // Preserve Run entries for earlier builds installed alongside this executable.
+    for previous in [
+        "MiniTranfer-x64.exe",
+        "MiniWebDAV-Rust-x64.exe",
+        "miniwebdav.exe",
+    ] {
+        if matches(launch_command(&executable.with_file_name(previous))) {
+            set_autostart(true)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     if enabled {
         let (key, _) = root.create_subkey(RUN_KEY)?;
-        key.set_value(RUN_NAME, &autostart_command()?)?;
+        key.set_value(RUN_NAME, &launch_command(&std::env::current_exe()?))?;
     } else {
         match root
             .open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)

@@ -1,6 +1,6 @@
 [package]
-name = "miniwebdav"
-version = "0.2.1"
+name = "tranferit"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]

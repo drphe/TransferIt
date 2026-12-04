@@ -12,11 +12,13 @@ use anyhow::{Context, Result, ensure};
 use std::{env, fs};
 use tokio::runtime::Runtime;
 
+const APP_NAME: &str = "Tranferit";
+
 fn main() {
     if let Err(error) = run() {
         if cfg!(windows) {
             rfd::MessageDialog::new()
-                .set_title("MiniTranfer")
+                .set_title(APP_NAME)
                 .set_description(format!("{error:#}"))
                 .set_level(rfd::MessageLevel::Error)
                 .show();
@@ -39,7 +41,7 @@ fn run() -> Result<()> {
     }
     ensure!(
         mode == "--serve",
-        "Cách dùng: miniwebdav [--serve <config.json>]"
+        "Cách dùng: tranferit [--serve <config.json>]"
     );
     let path = args.next().context("Thiếu đường dẫn cấu hình JSON")?;
     ensure!(args.next().is_none(), "Chỉ cần một đường dẫn cấu hình");

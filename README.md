@@ -1,6 +1,8 @@
-# MiniTranfer (Rust)
+# Tranferit
 
-MiniTranfer là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV. Bản Rust Windows x64 build từ mã trong `src/` và dùng trực tiếp qua `MiniTranfer-x64.exe`.
+Tranferit là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](https://github.com/drphe/miniWebDav/releases/download/v0.3.0/Tranferit-x64.exe) và mở trực tiếp.
+
+Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fballiano/drivecraft).
 
 ## Dùng chương trình
 
@@ -15,7 +17,7 @@ Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi
 - **Nhận tệp**. Chọn thư mục lưu trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Chọn tệp trên trang web để gửi ngay. Mỗi lần nhận hỗ trợ một tệp tối đa 2 GB và giữ nguyên tệp đã có nếu trùng tên.
 - **Gửi tệp**. Chọn một hoặc nhiều tệp trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Bấm **Tải về** cạnh từng tệp trên trang web.
 
-Hai hướng có mã QR riêng, hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng máy chủ sẽ hủy cả hai mã. Có thể chạy để truyền tệp dù chưa chia sẻ thư mục nào.
+Hai hướng có mã QR riêng, hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã. Có thể chạy để truyền tệp dù chưa chia sẻ thư mục nào.
 
 Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lưới** hoặc **Bảng**. Bấm tên thư mục để truy cập Media hoặc thư viện Document.
 
@@ -26,9 +28,14 @@ Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lư�
 
 Trong thư viện **Document**, dùng **Tìm trong thư viện** để tìm theo tên trên toàn bộ thư mục chia sẻ, gồm cả thư mục con. Kết quả cập nhật khi gõ và hỗ trợ nhập tiếng Việt có dấu hoặc không dấu. Xóa từ khóa để quay về danh sách thư mục hiện tại.
 
-### Tùy chỉnh trong Kết nối
+### Khởi động lại máy chủ
 
-- **Khởi chạy server khi mở chương trình** tự bật máy chủ với cấu hình đã lưu.
+Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện tại rồi mở lại máy chủ bằng cấu hình hiện tại. Sau khi khởi động lại, tạo mã QR mới nếu cần tiếp tục truyền tệp.
+
+### Cài đặt
+
+- **Giao diện** chuyển giữa **Sáng**, **Tối** và **Hệ thống**. Lựa chọn được lưu cho lần mở sau.
+- **Tự khởi động máy chủ khi mở Tranferit** tự bật máy chủ với cấu hình đã lưu.
 - **Khởi động cùng Windows** mở ứng dụng trong khay khi đăng nhập. Bật thêm tùy chọn khởi chạy server nếu muốn máy chủ tự phục vụ ngay.
 - **Chống máy tính ngủ** giữ máy thức trong thời gian máy chủ đang chạy. Tùy chọn này áp dụng trên Windows.
 
@@ -36,9 +43,9 @@ Trong thư viện **Document**, dùng **Tìm trong thư viện** để tìm theo
 
 Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Bạn có thể đổi trong **Tên WebDAV trong LAN** bằng nút **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng WebDAV và UDP 5353 trên mạng riêng. Nếu bật HTTPS, hãy dùng chứng chỉ PEM hợp lệ cho tên bạn chọn và cung cấp khóa riêng PEM.
 
-Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Khay có tùy chọn **Tự khởi động cùng Windows**, **Chống Sleep khi đang chạy** và **Thoát**. Trong tab **Nhật ký hoạt động**, bạn có thể kéo chọn một đoạn nhật ký hoặc sao chép cả phiên.
+Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, bạn có thể kéo chọn một đoạn nhật ký hoặc sao chép cả phiên.
 
-Cấu hình Rust, gồm mật khẩu WebDAV, nằm tại `%LOCALAPPDATA%\MiniWebDAV\settings-rust.json`. Nếu tệp chưa có, ứng dụng có thể đọc cấu hình Python `config_v3.json` trong cùng thư mục. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
+Tranferit đọc lại cấu hình của MiniTranfer, gồm mật khẩu WebDAV, tại `%LOCALAPPDATA%\MiniWebDAV\settings-rust.json`. Nếu tệp chưa có, ứng dụng có thể đọc cấu hình Python `config_v3.json` trong cùng thư mục. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
 
 ## Build từ mã nguồn
 
@@ -48,11 +55,13 @@ Trên Windows x64 với Rust stable và Visual Studio Build Tools (Desktop devel
 cargo build --release --locked
 ```
 
-Tệp build nằm tại `target\release\miniwebdav.exe`. Trên Linux có MinGW-w64 x64:
+Tệp build nằm tại `target\release\tranferit.exe`. Trên Linux có MinGW-w64 x64:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
+
+Tệp Windows build chéo nằm tại `target/x86_64-pc-windows-gnu/release/tranferit.exe`.
 
 Trên Linux có X11 và OpenGL, dùng `cargo run --locked` để mở giao diện. Có thể chạy trực tiếp máy chủ từ cấu hình JSON bằng `cargo run --locked -- --serve /path/to/config.json`.

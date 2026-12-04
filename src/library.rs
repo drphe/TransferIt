@@ -208,8 +208,8 @@ pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Respo
     };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · MiniTranfer</title>
-<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">MiniTranfer</a><span>Thư viện tài liệu</span></header><main>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Tranferit</title>
+<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">Tranferit</a><span>Thư viện tài liệu</span></header><main>
 <nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
 <div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
 <a href="{table_url}"{table_selected}>Bảng</a></div></section>
@@ -336,8 +336,8 @@ pub fn landing<'a>(
     let table_current = if table { " aria-current=\"page\"" } else { "" };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>MiniTranfer · Thư mục chia sẻ</title>
-<style>{STYLE}</style></head><body><header><a href="/">MiniTranfer</a></header><main>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tranferit · Thư mục chia sẻ</title>
+<style>{STYLE}</style></head><body><header><a href="/">Tranferit</a></header><main>
 <section class="toolbar"><div><h1>Thư mục chia sẻ</h1><p>{total} thư mục</p></div>
 <div class="views" aria-label="Chế độ hiển thị"><a href="/"{grid_current}>Lưới</a>
 <a href="/?view=table"{table_current}>Bảng</a></div></section>"#

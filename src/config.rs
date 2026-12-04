@@ -9,6 +9,7 @@ pub struct Config {
     pub lan: bool,
     pub local_name: String,
     pub prevent_sleep: bool,
+    pub theme: Theme,
     #[serde(default)]
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
@@ -18,6 +19,16 @@ pub struct Config {
     pub transfer_dir: PathBuf,
     pub key_file: PathBuf,
     pub folders: Vec<Share>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+    #[default]
+    #[serde(other)]
+    System,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -55,6 +66,7 @@ impl Default for Config {
             lan: false,
             local_name: "bs-phe".into(),
             prevent_sleep: false,
+            theme: Theme::System,
             start_server_on_launch: Some(false),
             https: false,
             user: "admin".into(),
