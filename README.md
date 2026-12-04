@@ -1,6 +1,6 @@
 # Tranferit
 
-Tranferit là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](https://github.com/drphe/miniWebDav/releases/download/v0.3.0/Tranferit-x64.exe) và mở trực tiếp.
+Tranferit là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe) và mở trực tiếp.
 
 Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fballiano/drivecraft).
 
