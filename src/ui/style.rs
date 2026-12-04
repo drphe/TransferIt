@@ -160,6 +160,7 @@ pub(super) enum Icon {
     Logs,
     Settings,
     Link,
+    ExternalLink,
     Shield,
     Copy,
     Refresh,
@@ -234,6 +235,11 @@ impl Icon {
                     line(&[(x + 2.5, y), (21., y)]);
                     circle(x, y, 2.5);
                 }
+            }
+            Self::ExternalLink => {
+                line(&[(11., 5.), (5., 5.), (5., 19.), (19., 19.), (19., 13.)]);
+                line(&[(13., 4.), (20., 4.), (20., 11.)]);
+                line(&[(11., 13.), (20., 4.)]);
             }
             Self::Link => {
                 line(&[

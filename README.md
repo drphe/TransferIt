@@ -1,6 +1,6 @@
 # Tranferit
 
-Tranferit là ứng dụng desktop tiếng Việt tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe) và mở trực tiếp.
+Tranferit là ứng dụng desktop tích hợp máy chủ WebDAV và truyền tệp qua mã QR. Tải [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe) và mở trực tiếp.
 
 Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fballiano/drivecraft).
 
@@ -8,13 +8,13 @@ Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fbal
 
 1. Trong **Thư mục chia sẻ**, thêm thư mục và chọn **Tên URL**, **Kiểu** và quyền **Chỉ đọc**.
 2. Trong **Kết nối**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
-3. Dùng **Sao chép URL** để lấy địa chỉ máy chủ. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
+3. Bấm **Mở** để mở địa chỉ WebDAV đang hiển thị bằng trình duyệt mặc định. **Sao chép URL** và **Sao chép IP** hiện phản hồi khi địa chỉ đã vào clipboard. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
 
 ### Truyền tệp giữa máy tính và điện thoại
 
 Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Sau đó mở **Truyền tệp** và chọn hướng truyền.
 
-- **Nhận tệp**. Chọn thư mục lưu trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Chọn tệp trên trang web để gửi ngay. Mỗi lần nhận hỗ trợ một tệp tối đa 2 GB và giữ nguyên tệp đã có nếu trùng tên.
+- **Nhận tệp**. Chọn thư mục lưu trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Chọn tệp trên trang web để gửi ngay. Mỗi lần nhận hỗ trợ một tệp tối đa 2 GB và giữ nguyên tệp đã có nếu trùng tên. Trên Windows, nhấp vào thông báo nhận tệp để mở thư mục lưu.
 - **Gửi tệp**. Chọn một hoặc nhiều tệp trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Bấm **Tải về** cạnh từng tệp trên trang web.
 
 Hai hướng có mã QR riêng, hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã. Có thể chạy để truyền tệp dù chưa chia sẻ thư mục nào.
@@ -34,6 +34,7 @@ Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện t�
 
 ### Cài đặt
 
+- **Ngôn ngữ** chuyển giao diện desktop và menu khay giữa **Tiếng Việt** và **English**. Tiếng Việt là mặc định.
 - **Giao diện** chuyển giữa **Sáng**, **Tối** và **Hệ thống**. Lựa chọn được lưu cho lần mở sau.
 - **Tự khởi động máy chủ khi mở Tranferit** tự bật máy chủ với cấu hình đã lưu.
 - **Khởi động cùng Windows** mở ứng dụng trong khay khi đăng nhập. Bật thêm tùy chọn khởi chạy server nếu muốn máy chủ tự phục vụ ngay.

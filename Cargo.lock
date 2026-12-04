@@ -814,6 +814,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1976,38 +1982,6 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
-]
-
-[[package]]
-name = "tranferit"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "axum",
- "axum-server",
- "base64",
- "dav-server",
- "eframe",
- "embed-resource",
- "form_urlencoded",
- "futures-util",
- "getrandom 0.4.3",
- "image",
- "mdns-sd",
- "percent-encoding",
- "qrcode",
- "raw-window-handle",
- "rfd",
- "rustls",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-util",
- "unicode-normalization",
- "windows-sys 0.61.2",
- "winreg 0.55.0",
 ]
 
 [[package]]
@@ -3435,6 +3409,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tranferit"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "axum",
+ "axum-server",
+ "base64",
+ "dav-server",
+ "dunce",
+ "eframe",
+ "embed-resource",
+ "form_urlencoded",
+ "futures-util",
+ "getrandom 0.4.3",
+ "image",
+ "mdns-sd",
+ "percent-encoding",
+ "qrcode",
+ "raw-window-handle",
+ "rfd",
+ "rustls",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "unicode-normalization",
+ "webbrowser",
+ "windows-sys 0.61.2",
+ "winreg 0.55.0",
 ]
 
 [[package]]

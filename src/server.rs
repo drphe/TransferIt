@@ -1,4 +1,4 @@
-use crate::config::{Config, ShareKind};
+use crate::config::{Config, Language, ShareKind};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
@@ -21,7 +21,13 @@ use subtle::ConstantTimeEq;
 use tokio::runtime::Runtime;
 
 #[derive(Clone, Default)]
-pub struct Log(Arc<Mutex<VecDeque<String>>>);
+pub struct Log(Arc<Mutex<LogState>>);
+
+#[derive(Default)]
+struct LogState {
+    entries: VecDeque<String>,
+    language: Language,
+}
 
 impl Log {
     pub fn add(&self, message: impl std::fmt::Display) {
@@ -30,7 +36,8 @@ impl Log {
             .unwrap_or_default()
             .as_secs()
             % 86400;
-        if let Ok(mut entries) = self.0.lock() {
+        if let Ok(mut inner) = self.0.lock() {
+            let entries = &mut inner.entries;
             if entries.len() >= 250 {
                 entries.pop_front();
             }
@@ -46,13 +53,26 @@ impl Log {
     pub fn entries(&self) -> Vec<String> {
         self.0
             .lock()
-            .map(|list| list.iter().cloned().collect())
+            .map(|inner| inner.entries.iter().cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn clear(&self) {
-        if let Ok(mut entries) = self.0.lock() {
-            entries.clear();
+        if let Ok(mut inner) = self.0.lock() {
+            inner.entries.clear();
+        }
+    }
+
+    pub fn language(&self) -> Language {
+        self.0
+            .lock()
+            .map(|inner| inner.language)
+            .unwrap_or_default()
+    }
+
+    pub fn set_language(&self, language: Language) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.language = language;
         }
     }
 }
@@ -365,8 +385,11 @@ impl Mdns {
             while let Ok(event) = events.recv_async().await {
                 match event {
                     mdns_sd::DaemonEvent::NameChange(change) => log.add(format_args!(
-                        "mDNS: trùng tên {}, tên mới {} ({})",
-                        change.original, change.new_name, change.intf_name
+                        "mDNS · {} {} → {} ({})",
+                        log.language().text("Trùng tên", "Name conflict"),
+                        change.original,
+                        change.new_name,
+                        change.intf_name
                     )),
                     mdns_sd::DaemonEvent::Error(error) => log.add(format_args!("mDNS: {error}")),
                     _ => {}
@@ -414,19 +437,36 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub fn start(config: &Config, runtime: &Runtime, log: Log) -> Result<Self> {
+    pub fn start(
+        config: &Config,
+        runtime: &Runtime,
+        log: Log,
+        received: Option<mpsc::Sender<PathBuf>>,
+    ) -> Result<Self> {
+        let lang = config.language;
+        log.set_language(lang);
         let hostname = config.hostname()?;
-        let port = config
-            .port
-            .trim()
-            .parse::<u16>()
-            .context("Cổng phải là số từ 1 đến 65535")?;
-        ensure!(port != 0, "Cổng phải nằm trong khoảng 1–65535");
+        let port = config.port.trim().parse::<u16>().context(lang.text(
+            "Cổng phải là số từ 1 đến 65535",
+            "The port must be a number from 1 to 65535",
+        ))?;
+        ensure!(
+            port != 0,
+            "{}",
+            lang.text(
+                "Cổng phải nằm trong khoảng 1–65535",
+                "The port must be between 1 and 65535"
+            )
+        );
         ensure!(
             !config.user.trim().is_empty()
                 && !config.user.contains(':')
                 && !config.password.is_empty(),
-            "Nhập tên đăng nhập (không có dấu :) và mật khẩu"
+            "{}",
+            lang.text(
+                "Nhập tên đăng nhập (không có dấu :) và mật khẩu",
+                "Enter a username without a colon and a password"
+            )
         );
         let virtual_root = tempfile::tempdir()?;
         let mut shares = BTreeMap::new();
@@ -437,12 +477,32 @@ impl Server {
                     && name
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
-                "Tên chia sẻ chỉ dùng chữ cái ASCII, số, dấu gạch ngang và gạch dưới"
+                "{}",
+                lang.text(
+                    "Tên chia sẻ chỉ dùng chữ cái ASCII, số, dấu gạch ngang và gạch dưới",
+                    "Share names can use ASCII letters, digits, hyphens, and underscores"
+                )
             );
-            ensure!(!shares.contains_key(&name), "Tên chia sẻ bị trùng: {name}");
-            let base = fs::canonicalize(&folder.path)
-                .with_context(|| format!("Không tìm thấy thư mục {}", folder.path.display()))?;
-            ensure!(base.is_dir(), "Đường dẫn chia sẻ phải là thư mục");
+            ensure!(
+                !shares.contains_key(&name),
+                "{} {name}",
+                lang.text("Tên chia sẻ bị trùng", "Duplicate share name")
+            );
+            let base = fs::canonicalize(&folder.path).with_context(|| {
+                format!(
+                    "{} {}",
+                    lang.text("Không tìm thấy thư mục", "Could not find folder"),
+                    folder.path.display()
+                )
+            })?;
+            ensure!(
+                base.is_dir(),
+                "{}",
+                lang.text(
+                    "Đường dẫn chia sẻ phải là thư mục",
+                    "The share path must be a folder"
+                )
+            );
             let prefix = format!("/{name}");
             let mut builder = DavHandler::builder()
                 .filesystem(LocalFs::new(&base, false, false, false))
@@ -474,7 +534,10 @@ impl Server {
                         &config.cert_file,
                         &config.key_file,
                     ))
-                    .context("Không tải được chứng chỉ hoặc khóa riêng PEM")?,
+                    .context(lang.text(
+                        "Không tải được chứng chỉ hoặc khóa riêng PEM",
+                        "Could not load the PEM certificate or private key",
+                    ))?,
             )
         } else {
             None
@@ -484,20 +547,26 @@ impl Server {
         } else {
             Ipv4Addr::LOCALHOST
         };
-        let listener = TcpListener::bind((ip, port)).context("Không thể mở cổng đã chọn")?;
+        let listener = TcpListener::bind((ip, port)).context(lang.text(
+            "Không thể mở cổng đã chọn",
+            "Could not open the selected port",
+        ))?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let mdns = hostname
             .as_deref()
             .map(|name| Mdns::register(name, port, config.https, runtime, log.clone()))
             .transpose()
-            .context("Không khởi tạo được tên .local qua mDNS")?;
+            .context(lang.text(
+                "Không khởi tạo được tên .local qua mDNS",
+                "Could not register the .local hostname via mDNS",
+            ))?;
         let root = DavHandler::builder()
             .filesystem(LocalFs::new(virtual_root.path(), false, false, false))
             .autoindex(true)
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
-        let transfers = crate::transfer::Transfers::default();
+        let transfers = crate::transfer::Transfers::new(received);
         let state = Arc::new(Service {
             transfers: transfers.clone(),
             root,
@@ -528,7 +597,10 @@ impl Server {
             .await;
             let _ = sender.send(result);
         });
-        log.add(format_args!("Máy chủ đang lắng nghe tại {addr}"));
+        log.add(format_args!(
+            "{} {addr}",
+            lang.text("Máy chủ đang lắng nghe tại", "Server listening at")
+        ));
         Ok(Self {
             addr,
             handle,
@@ -538,12 +610,11 @@ impl Server {
         })
     }
 
-    pub fn rename_host(&mut self, hostname: &str, https: bool) -> Result<()> {
-        self.mdns.as_mut().context("Máy chủ chưa bật LAN")?.rename(
-            hostname,
-            self.addr.port(),
-            https,
-        )
+    pub fn rename_host(&mut self, hostname: &str, https: bool, lang: Language) -> Result<()> {
+        self.mdns
+            .as_mut()
+            .context(lang.text("Máy chủ chưa bật LAN", "LAN access is disabled"))?
+            .rename(hostname, self.addr.port(), https)
     }
 
     pub fn stop(&self) {

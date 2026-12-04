@@ -1,6 +1,14 @@
+use crate::config::Language;
 use anyhow::{Result, ensure};
 use eframe::egui;
-use std::{cell::Cell, ffi::OsString, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ffi::OsString,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     System::{
@@ -9,8 +17,10 @@ use windows_sys::Win32::{
     },
     UI::{
         Shell::{
-            DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+            DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
+            NIM_DELETE, NIM_MODIFY, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
             NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+            ShellExecuteW,
         },
         WindowsAndMessaging::*,
     },
@@ -23,8 +33,8 @@ use winreg::{
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MiniWebDAV Rust";
 const TRAY_MESSAGE: u32 = WM_APP + 1;
+const SHOW_RECEIVED_MESSAGE: u32 = WM_APP + 2;
 
-#[derive(Clone, Copy)]
 pub enum Action {
     Open,
     Settings,
@@ -33,6 +43,7 @@ pub enum Action {
     Refresh,
     Quit,
     Poll,
+    OpenReceivedFolder(PathBuf),
 }
 
 struct State {
@@ -41,9 +52,17 @@ struct State {
     icon: HICON,
     taskbar_created: u32,
     server: Cell<(bool, bool)>,
+    language: Cell<Language>,
+    received: RefCell<ReceivedNotifications>,
     hidden: Cell<bool>,
     quitting: Cell<bool>,
     subclass_set: Cell<bool>,
+}
+
+#[derive(Default)]
+struct ReceivedNotifications {
+    pending: VecDeque<PathBuf>,
+    active: Option<PathBuf>,
 }
 
 pub struct Tray {
@@ -53,6 +72,49 @@ pub struct Tray {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+fn set_notification_text(buffer: &mut [u16], text: &str) {
+    let end = buffer.len() - 1;
+    for (slot, unit) in buffer[..end].iter_mut().zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+    if (0xD800..=0xDBFF).contains(&buffer[end - 1]) {
+        buffer[end - 1] = 0;
+    }
+}
+
+pub fn open_received_folder(path: &Path, lang: Language) -> Result<()> {
+    let directory = dunce::simplified(path);
+    ensure!(
+        directory.is_dir(),
+        "{}",
+        lang.text(
+            "Không tìm thấy thư mục nhận tệp",
+            "Could not find the received files folder"
+        ),
+    );
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+    let operation = wide("explore");
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            operation.as_ptr(),
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    ensure!(
+        result as isize > 32,
+        "{}",
+        lang.text(
+            "Không mở được thư mục nhận tệp",
+            "Could not open the received files folder"
+        ),
+    );
+    Ok(())
 }
 
 pub fn icon_data() -> Result<egui::IconData> {
@@ -70,19 +132,32 @@ pub fn icon_data() -> Result<egui::IconData> {
 }
 
 impl Tray {
-    pub fn new(main: HWND, callback: impl Fn(Action) -> bool + 'static) -> Result<Self> {
+    pub fn new(
+        main: HWND,
+        lang: Language,
+        callback: impl Fn(Action) -> bool + 'static,
+    ) -> Result<Self> {
         let class = wide("TranferitTray");
         // Win32 receives callbacks on the same UI thread. Tray owns their state.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
             let icon = LoadIconW(instance, 1usize as *const u16);
-            ensure!(!icon.is_null(), "Không tải được biểu tượng chương trình");
+            ensure!(
+                !icon.is_null(),
+                "{}",
+                lang.text(
+                    "Không tải được biểu tượng chương trình",
+                    "Could not load the application icon"
+                )
+            );
             let mut state = Box::new(State {
                 callback: Box::new(callback),
                 main,
                 icon,
                 taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                 server: Cell::new((false, false)),
+                language: Cell::new(lang),
+                received: RefCell::default(),
                 hidden: Cell::new(false),
                 quitting: Cell::new(false),
                 subclass_set: Cell::new(false),
@@ -95,7 +170,11 @@ impl Tray {
             };
             ensure!(
                 RegisterClassW(&class_info) != 0,
-                "Không đăng ký được cửa sổ khay"
+                "{}",
+                lang.text(
+                    "Không đăng ký được cửa sổ khay",
+                    "Could not register the tray window"
+                )
             );
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -111,11 +190,22 @@ impl Tray {
                 instance,
                 ptr::from_mut(state.as_mut()).cast(),
             );
-            ensure!(!hwnd.is_null(), "Không tạo được cửa sổ khay");
+            ensure!(
+                !hwnd.is_null(),
+                "{}",
+                lang.text(
+                    "Không tạo được cửa sổ khay",
+                    "Could not create the tray window"
+                )
+            );
             let tray = Self { hwnd, state };
             ensure!(
                 notify(hwnd, &tray.state, NIM_ADD),
-                "Windows không đăng ký được biểu tượng khay"
+                "{}",
+                lang.text(
+                    "Windows không đăng ký được biểu tượng khay",
+                    "Windows could not register the tray icon"
+                )
             );
             ensure!(
                 SetWindowSubclass(
@@ -124,7 +214,11 @@ impl Tray {
                     1,
                     ptr::from_ref(tray.state.as_ref()) as usize
                 ) != 0,
-                "Không thiết lập được thao tác đóng xuống khay"
+                "{}",
+                lang.text(
+                    "Không thiết lập được thao tác đóng xuống khay",
+                    "Could not enable closing to the tray"
+                )
             );
             tray.state.subclass_set.set(true);
             Ok(tray)
@@ -136,8 +230,15 @@ impl Tray {
         unsafe { ShowWindow(self.state.main, SW_HIDE) };
     }
 
-    pub fn sync(&self, running: bool, stopping: bool) {
+    pub fn notify_received(&self, path: PathBuf) {
+        self.state.received.borrow_mut().pending.push_back(path);
+        // Defer delivery until the current window message has returned.
+        unsafe { PostMessageW(self.hwnd, SHOW_RECEIVED_MESSAGE, 0, 0) };
+    }
+
+    pub fn sync(&self, running: bool, stopping: bool, language: Language) {
         self.state.server.set((running, stopping));
+        self.state.language.set(language);
         notify(self.hwnd, &self.state, NIM_MODIFY);
         unsafe {
             if running || self.state.hidden.get() {
@@ -162,10 +263,11 @@ impl Drop for Tray {
 }
 
 fn notify(hwnd: HWND, state: &State, operation: u32) -> bool {
+    let lang = state.language.get();
     let status = match state.server.get() {
-        (_, true) => "Đang dừng",
-        (true, false) => "Đang chạy",
-        _ => "Đã dừng",
+        (_, true) => lang.text("Đang dừng", "Stopping"),
+        (true, false) => lang.text("Đang chạy", "Running"),
+        _ => lang.text("Đã dừng", "Stopped"),
     };
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -176,9 +278,45 @@ fn notify(hwnd: HWND, state: &State, operation: u32) -> bool {
         hIcon: state.icon,
         ..Default::default()
     };
-    let tip = wide(&format!("{} — {status}", crate::APP_NAME));
-    data.szTip[..tip.len()].copy_from_slice(&tip);
+    set_notification_text(&mut data.szTip, &format!("{} — {status}", crate::APP_NAME));
     unsafe { Shell_NotifyIconW(operation, &data) != 0 }
+}
+
+fn show_next_received(hwnd: HWND, state: &State) {
+    let mut received = state.received.borrow_mut();
+    if received.active.is_some() {
+        return;
+    }
+    let Some(path) = received.pending.pop_front() else {
+        return;
+    };
+    let lang = state.language.get();
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    set_notification_text(
+        &mut data.szInfoTitle,
+        lang.text("Tranferit · Đã nhận tệp", "Tranferit · File received"),
+    );
+    set_notification_text(
+        &mut data.szInfo,
+        &format!(
+            "{}\n{file_name}",
+            lang.text("Nhấp để mở thư mục.", "Click to open the folder.")
+        ),
+    );
+    received.active = Some(path);
+    drop(received);
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
+        state.received.borrow_mut().active = None;
+        unsafe { PostMessageW(hwnd, SHOW_RECEIVED_MESSAGE, 0, 0) };
+    }
 }
 
 fn popup(hwnd: HWND, state: &State) -> Option<Action> {
@@ -188,15 +326,16 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
             return None;
         }
         let (running, stopping) = state.server.get();
+        let lang = state.language.get();
         let items = [
-            (MF_STRING, 1, "Cài đặt…"),
+            (MF_STRING, 1, lang.text("Cài đặt…", "Settings…")),
             (
                 if stopping { MF_GRAYED } else { MF_STRING },
                 2,
                 if running {
-                    "Dừng máy chủ"
+                    lang.text("Dừng máy chủ", "Stop server")
                 } else {
-                    "Khởi động máy chủ"
+                    lang.text("Khởi động máy chủ", "Start server")
                 },
             ),
             (
@@ -206,10 +345,13 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
                     MF_GRAYED
                 },
                 3,
-                "Refresh — Khởi động lại máy chủ",
+                lang.text(
+                    "Refresh — Khởi động lại máy chủ",
+                    "Refresh — Restart server",
+                ),
             ),
             (MF_SEPARATOR, 0, ""),
-            (MF_STRING, 4, "Thoát"),
+            (MF_STRING, 4, lang.text("Thoát", "Quit")),
         ];
         for (flags, id, label) in items {
             AppendMenuW(menu, flags, id, wide(label).as_ptr());
@@ -285,7 +427,17 @@ unsafe extern "system" fn window_proc(
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
         if let Some(state) = state.as_ref() {
             if message == state.taskbar_created && message != 0 {
+                let mut received = state.received.borrow_mut();
+                if let Some(file) = received.active.take() {
+                    received.pending.push_front(file);
+                }
+                drop(received);
                 notify(hwnd, state, NIM_ADD);
+                show_next_received(hwnd, state);
+                return 0;
+            }
+            if message == SHOW_RECEIVED_MESSAGE {
+                show_next_received(hwnd, state);
                 return 0;
             }
             if message == WM_TIMER && wparam == 1 {
@@ -299,15 +451,27 @@ unsafe extern "system" fn window_proc(
                 let action = match lparam as u32 {
                     WM_CONTEXTMENU | WM_RBUTTONUP => popup(hwnd, state),
                     WM_LBUTTONDBLCLK => Some(Action::Open),
+                    NIN_BALLOONUSERCLICK | NIN_BALLOONTIMEOUT | NIN_BALLOONHIDE => {
+                        let file = state.received.borrow_mut().active.take();
+                        PostMessageW(hwnd, SHOW_RECEIVED_MESSAGE, 0, 0);
+                        if lparam as u32 == NIN_BALLOONUSERCLICK {
+                            file.and_then(|path| path.parent().map(Path::to_path_buf))
+                                .map(Action::OpenReceivedFolder)
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 };
                 if let Some(action) = action {
+                    let opening = matches!(action, Action::Open | Action::Settings);
+                    let quitting = matches!(action, Action::Quit);
                     let accepted = (state.callback)(action);
-                    if matches!(action, Action::Open | Action::Settings) || !accepted {
+                    if opening || !accepted {
                         state.hidden.set(false);
                         ShowWindow(state.main, SW_RESTORE);
                         SetForegroundWindow(state.main);
-                    } else if matches!(action, Action::Quit) {
+                    } else if quitting {
                         state.quitting.set(true);
                         state.hidden.set(false);
                         // The desktop framework handles close on a visible frame.
@@ -382,12 +546,16 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn prevent_sleep(enabled: bool) -> Result<()> {
+pub fn prevent_sleep(enabled: bool, lang: Language) -> Result<()> {
     let flags = ES_CONTINUOUS | if enabled { ES_SYSTEM_REQUIRED } else { 0 };
     // The execution state belongs to the UI thread and is cleared when it exits.
     ensure!(
         unsafe { SetThreadExecutionState(flags) } != 0,
-        "Windows không áp dụng được chế độ chống Sleep"
+        "{}",
+        lang.text(
+            "Windows không áp dụng được chế độ chống Sleep",
+            "Windows could not change the sleep setting"
+        ),
     );
     Ok(())
 }

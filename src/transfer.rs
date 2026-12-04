@@ -1,3 +1,4 @@
+use crate::config::Language;
 use anyhow::{Context, Result, ensure};
 use axum::{
     body::Body,
@@ -10,7 +11,7 @@ use futures_util::StreamExt;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -27,6 +28,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 pub struct Transfers {
     incoming: Arc<Mutex<Option<Session>>>,
     outgoing: Arc<Mutex<Option<DownloadSession>>>,
+    received: Option<mpsc::Sender<PathBuf>>,
 }
 
 struct DownloadSession {
@@ -56,16 +58,38 @@ pub struct Ticket {
 }
 
 impl Transfers {
-    pub fn issue(&self, directory: &Path) -> Result<Ticket> {
-        let directory = fs::canonicalize(directory).context("Không mở được thư mục lưu")?;
-        ensure!(directory.is_dir(), "Hãy chọn một thư mục lưu");
-        tempfile::tempfile_in(&directory).context("Không ghi được vào thư mục lưu")?;
-        let (token, ticket) = new_ticket()?;
+    pub fn new(received: Option<mpsc::Sender<PathBuf>>) -> Self {
+        Self {
+            received,
+            ..Self::default()
+        }
+    }
+
+    pub fn issue(&self, directory: &Path, lang: Language) -> Result<Ticket> {
+        let directory = fs::canonicalize(directory).context(lang.text(
+            "Không mở được thư mục lưu",
+            "Could not open the destination folder",
+        ))?;
+        ensure!(
+            directory.is_dir(),
+            "{}",
+            lang.text("Hãy chọn một thư mục lưu", "Choose a destination folder")
+        );
+        tempfile::tempfile_in(&directory).context(lang.text(
+            "Không ghi được vào thư mục lưu",
+            "Could not write to the destination folder",
+        ))?;
+        let (token, ticket) = new_ticket(lang)?;
         let expires = ticket.expires;
-        let mut active = self
-            .incoming
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Không mở được phiên truyền tệp"))?;
+        let mut active = self.incoming.lock().map_err(|_| {
+            anyhow::anyhow!(
+                "{}",
+                lang.text(
+                    "Không mở được phiên truyền tệp",
+                    "Could not open a transfer session"
+                )
+            )
+        })?;
         *active = Some(Session {
             directory,
             expires,
@@ -75,8 +99,12 @@ impl Transfers {
         Ok(ticket)
     }
 
-    pub fn offer(&self, paths: &[PathBuf]) -> Result<Ticket> {
-        ensure!(!paths.is_empty(), "Hãy chọn ít nhất một tệp");
+    pub fn offer(&self, paths: &[PathBuf], lang: Language) -> Result<Ticket> {
+        ensure!(
+            !paths.is_empty(),
+            "{}",
+            lang.text("Hãy chọn ít nhất một tệp", "Choose at least one file")
+        );
         let files = paths
             .iter()
             .map(|selected| {
@@ -84,11 +112,19 @@ impl Transfers {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .filter(|name| !name.is_empty())
-                    .context("Tên tệp không hợp lệ")?;
-                let path = fs::canonicalize(selected)
-                    .with_context(|| format!("Không mở được tệp {name}"))?;
+                    .context(lang.text("Tên tệp không hợp lệ", "Invalid file name"))?;
+                let path = fs::canonicalize(selected).with_context(|| {
+                    format!(
+                        "{} {name}",
+                        lang.text("Không mở được tệp", "Could not open file")
+                    )
+                })?;
                 let metadata = fs::metadata(&path)?;
-                ensure!(metadata.is_file(), "{name} không phải là tệp");
+                ensure!(
+                    metadata.is_file(),
+                    "{name} {}",
+                    lang.text("không phải là tệp", "is not a file")
+                );
                 Ok(SharedFile {
                     path,
                     name: name.to_owned(),
@@ -96,11 +132,16 @@ impl Transfers {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let (token, ticket) = new_ticket()?;
-        let mut active = self
-            .outgoing
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Không mở được phiên truyền tệp"))?;
+        let (token, ticket) = new_ticket(lang)?;
+        let mut active = self.outgoing.lock().map_err(|_| {
+            anyhow::anyhow!(
+                "{}",
+                lang.text(
+                    "Không mở được phiên truyền tệp",
+                    "Could not open a transfer session"
+                )
+            )
+        })?;
         *active = Some(DownloadSession {
             token,
             files,
@@ -198,9 +239,17 @@ impl Transfers {
             return Some(StatusCode::METHOD_NOT_ALLOWED.into_response());
         }
         Some(match self.upload(req, &token).await {
-            Ok(name) => {
-                log.add(format_args!("Đã nhận tệp: {name}"));
-                (StatusCode::CREATED, format!("Đã nhận tệp {name}")).into_response()
+            Ok(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = (StatusCode::CREATED, format!("Đã nhận tệp {name}"));
+                log.add(format_args!(
+                    "{} {name}",
+                    log.language().text("Đã nhận tệp", "File received")
+                ));
+                if let Some(received) = &self.received {
+                    let _ = received.send(path);
+                }
+                message.into_response()
             }
             Err((status, message)) => (status, message).into_response(),
         })
@@ -210,7 +259,7 @@ impl Transfers {
         &self,
         request: Request,
         token: &str,
-    ) -> std::result::Result<String, UploadError> {
+    ) -> std::result::Result<PathBuf, UploadError> {
         let name = request
             .headers()
             .get("x-transfer-name")
@@ -282,20 +331,28 @@ impl Transfers {
             .as_ref()
             .filter(|s| s.token == token)
             .ok_or(EXPIRED)?;
-        temp.persist_noclobber(final_path).map_err(|error| {
+        temp.persist_noclobber(&final_path).map_err(|error| {
             if error.error.kind() == io::ErrorKind::AlreadyExists {
                 (StatusCode::CONFLICT, "Thư mục đích đã có tệp cùng tên.")
             } else {
                 IO_ERROR
             }
         })?;
-        Ok(name)
+        Ok(final_path)
     }
 }
 
-fn new_ticket() -> Result<(String, Ticket)> {
+fn new_ticket(lang: Language) -> Result<(String, Ticket)> {
     let mut random = [0; 24];
-    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Không tạo được mã ngẫu nhiên"))?;
+    getrandom::fill(&mut random).map_err(|_| {
+        anyhow::anyhow!(
+            "{}",
+            lang.text(
+                "Không tạo được mã ngẫu nhiên",
+                "Could not create a random transfer code"
+            )
+        )
+    })?;
     let token = URL_SAFE_NO_PAD.encode(random);
     let ticket = Ticket {
         path: format!("{PREFIX}{token}"),
@@ -336,7 +393,12 @@ async fn download(file: SharedFile, headers_only: bool, log: &crate::server::Log
         let body = if headers_only {
             Body::empty()
         } else {
-            log.add(format_args!("Đã yêu cầu tải tệp: {}", file.name));
+            log.add(format_args!(
+                "{} {}",
+                log.language()
+                    .text("Đã yêu cầu tải tệp", "File download requested"),
+                file.name
+            ));
             Body::from_stream(ReaderStream::new(handle.take(len)))
         };
         let filename =
@@ -457,6 +519,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notifies_after_a_file_is_saved_and_keeps_its_destination() -> Result<()> {
+        let inbox = tempfile::tempdir()?;
+        let other_inbox = tempfile::tempdir()?;
+        let (sender, receiver) = mpsc::channel();
+        let transfers = Transfers::new(Some(sender));
+        let ticket = transfers.issue(inbox.path(), Language::Vietnamese)?;
+        let log = crate::server::Log::default();
+        let request = || {
+            Request::builder()
+                .method(Method::PUT)
+                .uri(&ticket.path)
+                .header("x-transfer-name", "example.txt")
+                .header(header::CONTENT_LENGTH, 4)
+                .body(Body::from("test"))
+                .unwrap()
+        };
+        tokio::runtime::Runtime::new()?.block_on(async {
+            let response = transfers.respond(request(), &log).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let duplicate = transfers.respond(request(), &log).await.unwrap();
+            assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+        });
+        transfers.issue(other_inbox.path(), Language::Vietnamese)?;
+        let path = receiver.try_recv()?;
+        assert_eq!(path, fs::canonicalize(inbox.path())?.join("example.txt"));
+        assert_eq!(fs::read(path)?, b"test");
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn outgoing_files_are_scoped_to_their_ticket_and_receive_stays_available() -> Result<()> {
         let root = tempfile::tempdir()?;
         let inbox = root.path().join("inbox");
@@ -469,8 +565,8 @@ mod tests {
         runtime.block_on(async {
             let transfers = Transfers::default();
             let log = crate::server::Log::default();
-            let incoming = transfers.issue(&inbox)?;
-            let outgoing = transfers.offer(&[first, second])?;
+            let incoming = transfers.issue(&inbox, Language::Vietnamese)?;
+            let outgoing = transfers.offer(&[first, second], Language::Vietnamese)?;
             let request = |uri: &str, method: Method| {
                 Request::builder()
                     .method(method)

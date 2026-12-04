@@ -10,6 +10,7 @@ pub struct Config {
     pub local_name: String,
     pub prevent_sleep: bool,
     pub theme: Theme,
+    pub language: Language,
     #[serde(default)]
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
@@ -19,6 +20,24 @@ pub struct Config {
     pub transfer_dir: PathBuf,
     pub key_file: PathBuf,
     pub folders: Vec<Share>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Language {
+    #[serde(rename = "en")]
+    English,
+    #[default]
+    #[serde(rename = "vi", other)]
+    Vietnamese,
+}
+
+impl Language {
+    pub fn text<'a>(self, vietnamese: &'a str, english: &'a str) -> &'a str {
+        match self {
+            Self::Vietnamese => vietnamese,
+            Self::English => english,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -67,6 +86,7 @@ impl Default for Config {
             local_name: "bs-phe".into(),
             prevent_sleep: false,
             theme: Theme::System,
+            language: Language::default(),
             start_server_on_launch: Some(false),
             https: false,
             user: "admin".into(),
@@ -110,7 +130,11 @@ impl Config {
                 && label
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
-            "Tên .local chỉ dùng chữ cái ASCII, số và gạch ngang (ví dụ bs-phe)"
+            "{}",
+            self.language.text(
+                "Tên .local chỉ dùng chữ cái ASCII, số và gạch ngang (ví dụ bs-phe)",
+                "A .local name uses ASCII letters, digits, and hyphens (for example, bs-phe)",
+            )
         );
         Ok(Some(format!("{label}.local")))
     }
@@ -141,12 +165,38 @@ impl Config {
 
     pub fn save(&self) -> Result<()> {
         let target = path()?;
-        let directory = target.parent().context("Đường dẫn cấu hình không hợp lệ")?;
+        let directory = target.parent().context(
+            self.language
+                .text("Đường dẫn cấu hình không hợp lệ", "Invalid settings path"),
+        )?;
         fs::create_dir_all(directory)?;
         let mut temp = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer_pretty(&mut temp, self)?;
         temp.as_file().sync_all()?;
-        temp.persist(target).context("Không lưu được cấu hình")?;
+        temp.persist(target).context(
+            self.language
+                .text("Không lưu được cấu hình", "Could not save settings"),
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_defaults_to_vietnamese_and_persists_english() -> Result<()> {
+        let old: Config = serde_json::from_str(r#"{"port":"8080"}"#)?;
+        assert_eq!(old.port, "8080");
+        assert!(old.language == Language::Vietnamese);
+        let changed = Config {
+            language: Language::English,
+            ..old
+        };
+        let saved = serde_json::to_string(&changed)?;
+        let reloaded: Config = serde_json::from_str(&saved)?;
+        assert!(reloaded.language == Language::English);
         Ok(())
     }
 }

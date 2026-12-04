@@ -46,6 +46,6 @@ fn run() -> Result<()> {
     let path = args.next().context("Thiếu đường dẫn cấu hình JSON")?;
     ensure!(args.next().is_none(), "Chỉ cần một đường dẫn cấu hình");
     let config = serde_json::from_slice(&fs::read(path)?)?;
-    let server = server::Server::start(&config, &runtime, server::Log::default())?;
+    let server = server::Server::start(&config, &runtime, server::Log::default(), None)?;
     server.finished.recv()?
 }
