@@ -3,6 +3,7 @@ mod style;
 use crate::{
     config::{Config, Language, Share, ShareKind, Theme},
     server::{self, Log, Server, TrafficTotals},
+    transfer::Kind,
 };
 use anyhow::{Context as _, Result};
 use eframe::egui::{
@@ -126,6 +127,7 @@ enum Page {
     Shares,
     Logs,
     Settings,
+    About,
 }
 
 impl Page {
@@ -136,6 +138,7 @@ impl Page {
             Self::Shares => lang.text("Thư mục chia sẻ", "Shared folders"),
             Self::Logs => lang.text("Nhật ký", "Activity log"),
             Self::Settings => lang.text("Cài đặt", "Settings"),
+            Self::About => lang.text("Thông tin", "About"),
         }
     }
 
@@ -146,6 +149,7 @@ impl Page {
             Self::Shares => Icon::Folder,
             Self::Logs => Icon::Logs,
             Self::Settings => Icon::Settings,
+            Self::About => Icon::Info,
         }
     }
 
@@ -167,6 +171,10 @@ impl Page {
             Self::Settings => lang.text(
                 "Cá nhân hóa giao diện và hành vi khi mở ứng dụng.",
                 "Customize appearance and startup behavior.",
+            ),
+            Self::About => lang.text(
+                "Tác giả và phiên bản Tranferit.",
+                "Author and Tranferit version.",
             ),
         }
     }
@@ -254,6 +262,11 @@ struct App {
     transfer_qr: Option<TransferQr>,
     transfer_mode: TransferMode,
     send_files: Vec<PathBuf>,
+    send_folder: Option<String>,
+    folder_task: Option<tokio::task::JoinHandle<Result<String>>>,
+    transfer_kind: Kind,
+    note_draft: String,
+    last_clipboard: Option<u64>,
     send_qr: Option<TransferQr>,
     after_stop: Option<AfterStop>,
     dirty: bool,
@@ -301,6 +314,11 @@ impl App {
             transfer_qr: None,
             transfer_mode: TransferMode::Receive,
             send_files: Vec::new(),
+            send_folder: None,
+            folder_task: None,
+            transfer_kind: Kind::File,
+            note_draft: String::new(),
+            last_clipboard: None,
             send_qr: None,
             after_stop: None,
             dirty: false,
@@ -618,13 +636,12 @@ impl App {
         };
         match result {
             Ok(()) => self.notice = Some((true, confirmation.into())),
-            Err(error) => self.report(
-                anyhow::Error::new(error).context(
-                    self.config
-                        .language
-                        .text("Không sao chép được địa chỉ", "Could not copy the address"),
-                ),
-            ),
+            Err(error) => {
+                self.report(anyhow::Error::new(error).context(self.config.language.text(
+                    "Không ghi được vào bảng nhớ tạm",
+                    "Could not write to the clipboard",
+                )))
+            }
         }
     }
 
@@ -870,9 +887,20 @@ impl App {
                     .to_string()
             };
             let ticket = match self.transfer_mode {
-                TransferMode::Receive => server.transfers.issue(&self.config.transfer_dir, lang)?,
-                TransferMode::Send => server.transfers.offer(&self.send_files, lang)?,
+                TransferMode::Receive => {
+                    let ticket = server.transfers.issue(None, lang)?;
+                    if self.config.transfer_dir.is_dir() {
+                        let _ = server.transfers.set_destination(
+                            &ticket,
+                            &self.config.transfer_dir,
+                            lang,
+                        );
+                    }
+                    ticket
+                }
+                TransferMode::Send => server.transfers.offer(&[], lang)?,
             };
+            server.transfers.set_kind(&ticket, self.transfer_kind);
             let url = format!("{}{}", self.url(&host).trim_end_matches('/'), ticket.path);
             let qr = qrcode::QrCode::new(url.as_bytes()).map_err(|_| {
                 anyhow::anyhow!(
@@ -898,8 +926,16 @@ impl App {
         })();
         match result {
             Ok(qr) => match self.transfer_mode {
-                TransferMode::Receive => self.transfer_qr = Some(qr),
-                TransferMode::Send => self.send_qr = Some(qr),
+                TransferMode::Receive => {
+                    self.last_clipboard = None;
+                    self.transfer_qr = Some(qr);
+                }
+                TransferMode::Send => {
+                    self.send_files.clear();
+                    self.send_folder = None;
+                    self.folder_task = None;
+                    self.send_qr = Some(qr);
+                }
             },
             Err(error) => self.report(error),
         }
@@ -1049,164 +1085,351 @@ impl App {
         });
     }
 
+    fn active_transfer_qr(&self) -> Option<&TransferQr> {
+        match self.transfer_mode {
+            TransferMode::Receive => self.transfer_qr.as_ref(),
+            TransferMode::Send => self.send_qr.as_ref(),
+        }
+    }
+
     fn transfer_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
+        if self
+            .folder_task
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+        {
+            let task = self.folder_task.take().unwrap();
+            match self.runtime.block_on(task) {
+                Ok(Ok(name)) => self.send_folder = Some(name),
+                Ok(Err(err)) => self.report(err),
+                Err(err) => self.report(err.into()),
+            }
+        }
         card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (mode, icon, label) in [
                     (
                         TransferMode::Receive,
                         Icon::Download,
-                        lang.text("Nhận tệp", "Receive files"),
+                        lang.text("Nhận", "Receive"),
                     ),
-                    (
-                        TransferMode::Send,
-                        Icon::Upload,
-                        lang.text("Gửi tệp", "Send files"),
-                    ),
+                    (TransferMode::Send, Icon::Upload, lang.text("Gửi", "Send")),
                 ] {
-                    let selected = self.transfer_mode == mode;
-                    if button(ui, icon, label, ButtonStyle::Choice { selected }).clicked() {
+                    if button(
+                        ui,
+                        icon,
+                        label,
+                        ButtonStyle::Choice {
+                            selected: self.transfer_mode == mode,
+                        },
+                    )
+                    .clicked()
+                    {
                         self.transfer_mode = mode;
+                        if self.active_transfer_qr().is_none() && self.config.lan {
+                            self.create_transfer_qr(ui.ctx());
+                        }
                     }
                 }
             });
-            ui.separator();
             if !self.config.lan {
                 ui.label(lang.text("Bật truy cập từ mạng LAN trong Kết nối và khởi động lại máy chủ để dùng điện thoại.", "Enable LAN access in Connection and restart the server to use your phone."));
                 return;
             }
-            if self.transfer_mode == TransferMode::Send {
-                if button(
-                    ui,
-                    Icon::Upload,
-                    lang.text("Chọn tệp gửi", "Choose files to send"),
-                    ButtonStyle::Secondary,
-                )
-                .clicked()
-                {
-                    if let Some(files) = rfd::FileDialog::new()
-                        .set_title(lang.text("Chọn tệp gửi", "Choose files to send"))
-                        .pick_files()
-                    {
-                        if let Some(server) = &self.server {
-                            server.transfers.revoke_outgoing();
-                        }
-                        self.send_qr = None;
-                        self.send_files = files;
-                        self.create_transfer_qr(ui.ctx());
-                    }
-                }
-                if self.send_files.is_empty() {
-                    ui.label(lang.text(
-                        "Chọn một hoặc nhiều tệp để tạo mã QR tải về.",
-                        "Choose one or more files to create a download QR code.",
-                    ));
-                    return;
-                }
-                for file in &self.send_files {
-                    ui.label(file.file_name().unwrap_or_default().to_string_lossy());
-                }
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    heading(
-                        ui,
-                        Icon::Folder,
-                        lang.text("Thư mục lưu tệp", "Save files to"),
-                        17.0,
-                    );
-                    if ui
-                        .button(lang.text("Chọn thư mục", "Choose folder"))
-                        .pointer()
-                        .clicked()
-                    {
-                        let mut picker = rfd::FileDialog::new().set_title(
-                            lang.text("Chọn thư mục lưu", "Choose a destination folder"),
-                        );
-                        if self.config.transfer_dir.is_dir() {
-                            picker = picker.set_directory(&self.config.transfer_dir);
-                        }
-                        if let Some(directory) = picker.pick_folder() {
-                            if let Some(server) = &self.server {
-                                server.transfers.revoke_incoming();
-                            }
-                            self.transfer_qr = None;
-                            self.config.transfer_dir = directory;
-                            self.dirty = true;
-                            self.save();
-                            self.create_transfer_qr(ui.ctx());
-                        }
-                    }
-                });
-                if self.config.transfer_dir.as_os_str().is_empty() {
-                    ui.label(
-                        RichText::new(lang.text(
-                            "Chọn nơi lưu để tạo mã QR.",
-                            "Choose a destination folder to create a QR code.",
-                        ))
-                        .color(palette.muted),
-                    );
-                    return;
-                }
-                ui.label(
-                    RichText::new(self.config.transfer_dir.display().to_string())
-                        .color(palette.muted),
-                );
+            let session = self
+                .active_transfer_qr()
+                .and_then(|qr| self.server.as_ref()?.transfers.snapshot(&qr.ticket));
+            if let Some(state) = &session {
+                self.transfer_kind = state.kind;
             }
+            ui.horizontal_wrapped(|ui| {
+                for (kind, icon, label) in [
+                    (Kind::File, Icon::File, lang.text("Tệp", "Files")),
+                    (Kind::Folder, Icon::Folder, lang.text("Thư mục", "Folder")),
+                    (Kind::Note, Icon::Note, lang.text("Ghi chú", "Note")),
+                    (
+                        Kind::Clipboard,
+                        Icon::Clipboard,
+                        lang.text("Bảng nhớ tạm", "Clipboard"),
+                    ),
+                ] {
+                    if button(
+                        ui,
+                        icon,
+                        label,
+                        ButtonStyle::Choice {
+                            selected: self.transfer_kind == kind,
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.transfer_kind = kind;
+                        if let (Some(server), Some(qr)) = (&self.server, self.active_transfer_qr())
+                        {
+                            server.transfers.set_kind(&qr.ticket, kind);
+                        }
+                    }
+                }
+            });
             ui.separator();
+            if ui
+                .horizontal_wrapped(|ui| {
+                    let regenerate = button(
+                        ui,
+                        Icon::Qr,
+                        lang.text("Tạo mã QR mới", "Create new QR code"),
+                        ButtonStyle::Secondary,
+                    )
+                    .clicked();
+                    if let Some(qr) = self
+                        .active_transfer_qr()
+                        .filter(|_| session.as_ref().is_some_and(|state| !state.paired))
+                    {
+                        if button(
+                            ui,
+                            Icon::Copy,
+                            lang.text("Sao chép liên kết", "Copy link"),
+                            ButtonStyle::Secondary,
+                        )
+                        .clicked()
+                        {
+                            ui.ctx().copy_text(qr.url.clone());
+                        }
+                    }
+                    regenerate
+                })
+                .inner
+            {
+                self.create_transfer_qr(ui.ctx());
+                return;
+            }
+            let Some(state) = session else {
+                if self.active_transfer_qr().is_some() {
+                    ui.label(lang.text(
+                        "Mã đã hết hạn. Tạo mã mới để tiếp tục.",
+                        "The code expired. Create a new code to continue.",
+                    ));
+                }
+                return;
+            };
+            if !state.paired {
+                if let Some(qr) = self.active_transfer_qr() {
+                    let texture = qr.texture.id();
+                    let side = (195.0 / qr.texture.size()[0] as f32).floor().max(1.0)
+                        * qr.texture.size()[0] as f32;
+                    ui.horizontal_top(|ui| {
+                        ui.image((texture, Vec2::splat(side)));
+                        ui.vertical(|ui| {
+                            ui.label(lang.text(
+                                "Quét mã bằng điện thoại cùng mạng Wi-Fi.",
+                                "Scan with a phone on the same Wi-Fi network.",
+                            ));
+                            if matches!(self.transfer_kind, Kind::File | Kind::Folder) {
+                                self.transfer_files(ui);
+                            }
+                        });
+                    });
+                }
+                return;
+            }
+            ui.label(
+                RichText::new(lang.text("Đã kết nối với điện thoại", "Phone connected"))
+                    .color(palette.success),
+            );
+            match self.transfer_kind {
+                Kind::File | Kind::Folder => self.transfer_files(ui),
+                Kind::Note | Kind::Clipboard => {
+                    let text = if state.kind == self.transfer_kind {
+                        state.text.as_deref()
+                    } else {
+                        None
+                    };
+                    self.transfer_text(ui, text, state.clipboard_revision);
+                }
+            }
+        });
+    }
+
+    fn transfer_files(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        let Some((transfers, ticket)) = self
+            .server
+            .as_ref()
+            .zip(self.active_transfer_qr())
+            .map(|(server, qr)| (server.transfers.clone(), qr.ticket.clone()))
+        else {
+            return;
+        };
+        if self.transfer_mode == TransferMode::Receive {
             if button(
                 ui,
-                Icon::Qr,
-                lang.text("Tạo mã QR mới", "Create new QR code"),
+                Icon::Folder,
+                lang.text("Chọn thư mục lưu", "Choose destination"),
                 ButtonStyle::Secondary,
             )
             .clicked()
             {
-                self.create_transfer_qr(ui.ctx());
-            }
-            let (qr, instruction) = match self.transfer_mode {
-                TransferMode::Receive => (
-                    &self.transfer_qr,
-                    lang.text("Quét bằng điện thoại cùng mạng Wi-Fi để gửi tệp vào máy tính.", "Scan with a phone on the same Wi-Fi network to send a file to this computer."),
-                ),
-                TransferMode::Send => (
-                    &self.send_qr,
-                    lang.text("Quét bằng điện thoại cùng mạng Wi-Fi để mở danh sách và tải tệp về.", "Scan with a phone on the same Wi-Fi network to view and download files."),
-                ),
-            };
-            if let Some(qr) = qr {
-                if qr.ticket.expires <= std::time::Instant::now() {
-                    ui.label(lang.text(
-                        "Mã đã hết hạn. Bấm tạo mã QR mới để tiếp tục.",
-                        "This code expired. Create a new QR code to continue.",
-                    ));
-                    return;
+                let mut dialog = rfd::FileDialog::new();
+                if self.config.transfer_dir.is_dir() {
+                    dialog = dialog.set_directory(&self.config.transfer_dir);
                 }
-                ui.label(instruction);
-                let side = (242.0 / qr.texture.size()[0] as f32).floor().max(1.0)
-                    * qr.texture.size()[0] as f32;
-                ui.image((qr.texture.id(), Vec2::splat(side)));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(lang.text(
-                            "Mã có hiệu lực trong 10 phút.",
-                            "The code is valid for 10 minutes.",
-                        ))
-                        .color(palette.muted),
-                    );
-                    if button(
-                        ui,
-                        Icon::Copy,
-                        lang.text("Sao chép liên kết", "Copy link"),
-                        ButtonStyle::Secondary,
-                    )
-                    .clicked()
-                    {
-                        ui.ctx().copy_text(qr.url.clone());
+                if let Some(path) = dialog.pick_folder() {
+                    match transfers.set_destination(&ticket, &path, lang) {
+                        Ok(()) => {
+                            self.config.transfer_dir = path;
+                            self.dirty = true;
+                            self.save();
+                        }
+                        Err(err) => self.report(err),
                     }
-                });
+                }
             }
+            if !self.config.transfer_dir.as_os_str().is_empty() {
+                ui.label(self.config.transfer_dir.display().to_string());
+            } else {
+                ui.label(lang.text(
+                    "Chọn nơi lưu trước khi gửi từ điện thoại.",
+                    "Choose a destination before sending from the phone.",
+                ));
+            }
+        } else if self.transfer_kind == Kind::Folder {
+            if self.folder_task.is_some() {
+                ui.label(lang.text("Đang đóng gói thư mục…", "Preparing folder…"));
+            } else if button(
+                ui,
+                Icon::Folder,
+                lang.text("Chọn thư mục gửi", "Choose folder to send"),
+                ButtonStyle::Secondary,
+            )
+            .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    self.folder_task = Some(self.runtime.spawn_blocking(move || {
+                        transfers.set_folder(&ticket, &path)?;
+                        Ok(path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned())
+                    }));
+                }
+            }
+            if let Some(folder) = &self.send_folder {
+                ui.label(format!("{folder}.zip"));
+            }
+        } else {
+            if button(
+                ui,
+                Icon::File,
+                lang.text("Chọn tệp gửi", "Choose files to send"),
+                ButtonStyle::Secondary,
+            )
+            .clicked()
+            {
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    match transfers.set_files(&ticket, &files, lang) {
+                        Ok(()) => self.send_files = files,
+                        Err(err) => self.report(err),
+                    }
+                }
+            }
+            for file in &self.send_files {
+                ui.label(file.file_name().unwrap_or_default().to_string_lossy());
+            }
+        }
+    }
+
+    fn transfer_text(&mut self, ui: &mut Ui, text: Option<&str>, revision: u64) {
+        let lang = self.config.language;
+        let clipboard = self.transfer_kind == Kind::Clipboard;
+        if self.transfer_mode == TransferMode::Receive {
+            let Some(mut text) = text else {
+                ui.label(lang.text(
+                    "Đang chờ nội dung từ điện thoại…",
+                    "Waiting for text from the phone…",
+                ));
+                return;
+            };
+            if clipboard && self.last_clipboard != Some(revision) {
+                self.last_clipboard = Some(revision);
+                self.copy_address(
+                    text.to_owned(),
+                    lang.text("Đã chép vào bảng nhớ tạm.", "Copied to the clipboard."),
+                );
+            }
+            ui.add(
+                TextEdit::multiline(&mut text)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(5),
+            );
+            if button(
+                ui,
+                Icon::Copy,
+                lang.text("Sao chép", "Copy"),
+                ButtonStyle::Secondary,
+            )
+            .clicked()
+            {
+                self.copy_address(text.to_owned(), lang.text("Đã sao chép.", "Copied."));
+            }
+            return;
+        }
+        if !clipboard {
+            ui.add(
+                TextEdit::multiline(&mut self.note_draft)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(5)
+                    .hint_text(lang.text("Nhập ghi chú…", "Write a note…")),
+            );
+        }
+        let label = if clipboard {
+            lang.text("Gửi bảng nhớ tạm", "Send clipboard")
+        } else {
+            lang.text("Gửi ghi chú", "Send note")
+        };
+        if button(ui, Icon::Upload, label, ButtonStyle::Primary).clicked() {
+            let result = (|| -> Result<()> {
+                let text = if clipboard {
+                    if self.clipboard.is_none() {
+                        self.clipboard = Some(arboard::Clipboard::new()?);
+                    }
+                    self.clipboard.as_mut().unwrap().get_text()?
+                } else {
+                    self.note_draft.clone()
+                };
+                let server = self.server.as_ref().context("Server unavailable")?;
+                let qr = self.active_transfer_qr().context("Session unavailable")?;
+                server
+                    .transfers
+                    .send_text(&qr.ticket, self.transfer_kind, text)
+            })();
+            match result {
+                Ok(()) => {
+                    self.notice = Some((true, lang.text("Đã gửi văn bản.", "Text sent.").into()))
+                }
+                Err(err) => self.report(err),
+            }
+        }
+    }
+
+    fn about_page(&self, ui: &mut Ui) {
+        let lang = self.config.language;
+        card(ui, |ui| {
+            heading(ui, Icon::Info, crate::APP_NAME, 23.0);
+            ui.label(format!(
+                "{} {}",
+                lang.text("Phiên bản", "Version"),
+                env!("CARGO_PKG_VERSION")
+            ));
+            ui.separator();
+            ui.label(title(lang.text("Tác giả", "Author"), 16.0));
+            ui.label("BS. Nguyễn Văn Phê");
+            ui.horizontal(|ui| {
+                ui.label(lang.text("Điện thoại", "Telephone"));
+                ui.hyperlink_to("058258099", "tel:058258099");
+            });
         });
     }
 
@@ -1364,6 +1587,7 @@ impl App {
                     Page::Shares,
                     Page::Logs,
                     Page::Settings,
+                    Page::About,
                 ] {
                     let selected = self.page == page;
                     let enabled = page != Page::Transfer
@@ -1386,10 +1610,8 @@ impl App {
                         self.page = page;
                         self.notice = None;
                         if page == Page::Transfer
-                            && self.transfer_mode == TransferMode::Receive
                             && self.config.lan
-                            && self.transfer_qr.is_none()
-                            && !self.config.transfer_dir.as_os_str().is_empty()
+                            && self.active_transfer_qr().is_none()
                         {
                             self.create_transfer_qr(ctx);
                         }
@@ -1520,6 +1742,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         self.sync_tray();
         if let Some(server) = &self.server {
+            server.transfers.prune();
             self.speed.sample(server);
             ctx.request_repaint_after(if self.after_stop.is_some() {
                 Duration::from_millis(50)
@@ -1572,6 +1795,7 @@ impl eframe::App for App {
                         Page::Shares => self.shares_page(ui),
                         Page::Logs => self.logs_page(ui),
                         Page::Settings => self.settings_page(ui),
+                        Page::About => self.about_page(ui),
                     });
             });
     }

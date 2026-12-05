@@ -14,12 +14,16 @@ Cửa sổ mở với chiều cao 640 px ở tỷ lệ hiển thị 100% và có
 
 ### Truyền tệp giữa máy tính và điện thoại
 
-Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Sau đó mở **Truyền tệp** và chọn hướng truyền.
+Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Mở **Truyền tệp**, chọn **Gửi** hoặc **Nhận** trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Sau khi kết nối, bạn có thể chuyển loại ngay ở một trong hai thiết bị và cả hai giao diện sẽ cập nhật.
 
-- **Nhận tệp**. Chọn thư mục lưu trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Chọn tệp trên trang web để gửi ngay. Mỗi lần nhận hỗ trợ một tệp tối đa 2 GB và giữ nguyên tệp đã có nếu trùng tên. Trên Windows, nhấp vào thông báo nhận tệp để mở thư mục lưu.
-- **Gửi tệp**. Chọn một hoặc nhiều tệp trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Bấm **Tải về** cạnh từng tệp trên trang web.
+- **Tệp** cho phép gửi một hoặc nhiều tệp. Chọn thư mục lưu trên máy tính trước khi nhận. Mỗi tệp gửi từ điện thoại tối đa 2 GB. Nhấp vào thông báo Windows để mở thư mục lưu.
+- **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, Tranferit lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
+- **Ghi chú** hiện ô nhập ở thiết bị gửi và hiện văn bản ở thiết bị nhận. Mỗi ghi chú tối đa 256 KB.
+- **Bảng nhớ tạm** chuyển văn bản, tối đa 256 KB. Trên máy tính, nội dung mới được chép vào bảng nhớ tạm khi đang xem chế độ nhận. Trên điện thoại, dùng nút dán hoặc sao chép. Có thể thao tác trực tiếp trong ô văn bản nếu trình duyệt hạn chế quyền bảng nhớ tạm, chẳng hạn khi dùng HTTP.
 
-Hai hướng có mã QR riêng, hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã. Có thể chạy để truyền tệp dù chưa chia sẻ thư mục nào.
+Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
+
+Tab **Thông tin** hiển thị phiên bản, tên tác giả BS. Nguyễn Văn Phê và số điện thoại 058258099.
 
 Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lưới** hoặc **Bảng**. Bấm tên thư mục để truy cập Media hoặc thư viện Document.
 

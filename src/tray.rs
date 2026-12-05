@@ -302,7 +302,11 @@ fn show_next_received(hwnd: HWND, state: &State) {
     };
     set_notification_text(
         &mut data.szInfoTitle,
-        lang.text("Tranferit · Đã nhận tệp", "Tranferit · File received"),
+        if path.is_dir() {
+            lang.text("Tranferit · Đã nhận thư mục", "Tranferit · Folder received")
+        } else {
+            lang.text("Tranferit · Đã nhận tệp", "Tranferit · File received")
+        },
     );
     set_notification_text(
         &mut data.szInfo,
@@ -455,8 +459,14 @@ unsafe extern "system" fn window_proc(
                         let file = state.received.borrow_mut().active.take();
                         PostMessageW(hwnd, SHOW_RECEIVED_MESSAGE, 0, 0);
                         if lparam as u32 == NIN_BALLOONUSERCLICK {
-                            file.and_then(|path| path.parent().map(Path::to_path_buf))
-                                .map(Action::OpenReceivedFolder)
+                            file.and_then(|path| {
+                                if path.is_dir() {
+                                    Some(path)
+                                } else {
+                                    path.parent().map(Path::to_path_buf)
+                                }
+                            })
+                            .map(Action::OpenReceivedFolder)
                         } else {
                             None
                         }

@@ -172,6 +172,10 @@ pub(super) enum Icon {
     Moon,
     Monitor,
     Qr,
+    File,
+    Note,
+    Clipboard,
+    Info,
     Upload,
     Download,
 }
@@ -347,6 +351,32 @@ impl Icon {
                     outline(x, y, x + 6., y + 6., 1);
                 }
                 line(&[(15., 15.), (20., 15.), (20., 20.), (17., 20.)]);
+            }
+            Self::File | Self::Note => {
+                line(&[
+                    (5., 21.),
+                    (5., 3.),
+                    (14., 3.),
+                    (19., 8.),
+                    (19., 21.),
+                    (5., 21.),
+                ]);
+                line(&[(14., 3.), (14., 8.), (19., 8.)]);
+                if matches!(self, Self::Note) {
+                    line(&[(8., 12.), (16., 12.)]);
+                    line(&[(8., 16.), (16., 16.)]);
+                }
+            }
+            Self::Clipboard => {
+                outline(5., 5., 19., 21., 2);
+                outline(9., 3., 15., 7., 1);
+                line(&[(8., 12.), (16., 12.)]);
+                line(&[(8., 16.), (16., 16.)]);
+            }
+            Self::Info => {
+                circle(12., 12., 9.);
+                line(&[(12., 11.), (12., 16.)]);
+                circle(12., 7.5, 0.6);
             }
             Self::Upload | Self::Download => {
                 line(&[(3., 16.), (3., 21.), (21., 21.), (21., 16.)]);

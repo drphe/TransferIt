@@ -3,34 +3,65 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Truyền tệp · Tranferit</title>
+<title>Truyền dữ liệu · Tranferit</title>
 <style>
 * { box-sizing: border-box; }
-body { margin: 0; background: #f3f7fc; color: #16263b; font: 16px/1.55 system-ui, sans-serif; }
-header { padding: 16px max(20px, calc((100vw - 510px) / 2)); background: white; border-bottom: 1px solid #dbe5f0; font-weight: 800; }
-main { max-width: 550px; margin: 24px auto; padding: 0 18px; }
-section { border: 1px solid #dbe5f0; border-radius: 16px; background: white; padding: 24px; }
-h1 { margin: 0 0 8px; font-size: 1.65rem; }
-p { margin: 0 0 16px; }
-label { display: block; font-weight: 700; margin-bottom: 7px; }
-input { width: 100%; font: inherit; color: inherit; }
-input::file-selector-button { padding: 10px 13px; border: 0; border-radius: 7px; background: #185cc4; color: white; font: inherit; cursor: pointer; }
-input:focus-visible { outline: 2px solid #185cc4; outline-offset: 4px; }
-progress { width: 100%; margin-top: 20px; accent-color: #185cc4; }
-#status { margin: 16px 0 0; overflow-wrap: anywhere; }
+:root { color-scheme: light; }
+body { margin: 0; background: #f5f8f8; color: #192d32; font: 16px/1.5 system-ui, sans-serif; }
+header, section { background: white; border: 1px solid #d6e2e4; padding: 16px; }
+header { padding-inline: max(18px, calc((100vw - 550px) / 2)); font-weight: 750; }
+main { max-width: 590px; margin: 18px auto; padding: 0 16px; }
+section { margin: 12px 0; border-radius: 12px; }
+h1 { margin: 0 0 12px; font-size: 1.3rem; }
+p { margin: 10px 0; }
+nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+button, a[download] { border: 1px solid #c6dbd8; border-radius: 7px; background: #f6fafa; color: #164d48; padding: 9px; font: inherit; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed="true"], button.action, a[download] { color: white; background: #0d6862; border-color: #0d6862; }
+nav button { display: grid; justify-items: center; line-height: 1.2; gap: 5px; padding: 8px 4px; font-size: .82rem; }
+nav svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+textarea, input { display: block; width: 100%; font: inherit; margin: 8px 0; color: inherit; }
+textarea { padding: 9px; min-height: 110px; resize: vertical; border: 1px solid #b6cbc8; border-radius: 7px; }
+ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+li { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+li a { flex: none; text-decoration: none; }
+progress { width: 100%; accent-color: #0d6862; }
+#status { overflow-wrap: anywhere; }
 #status[data-error] { color: #a22130; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid #0d6862; outline-offset: 3px; }
 </style>
 <script src="/.transfer.js" defer></script>
 </head>
 <body>
 <header>Tranferit</header>
-<main><section>
-<h1>Gửi tệp sang máy tính</h1>
-<p>Chọn một tệp tối đa 2 GB. Tệp sẽ được gửi ngay đến thư mục đã chọn trên máy tính.</p>
-<label for="send-file">Tệp cần gửi</label>
-<input id="send-file" type="file">
-<progress id="progress" max="100" value="0" hidden aria-label="Tiến độ truyền tệp"></progress>
+<main>
+<nav aria-label="Loại dữ liệu">
+<button type="button" data-kind="file" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v5h4"/></svg><span>Tệp</span></button>
+<button type="button" data-kind="folder" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 3h9v11H3z"/></svg><span>Thư mục</span></button>
+<button type="button" data-kind="note" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5z M8 9h8 M8 13h8 M8 17h5"/></svg><span>Ghi chú</span></button>
+<button type="button" data-kind="clipboard" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5H5v16h14V5h-3 M8 3h8v5H8z M8 13h8 M8 17h6"/></svg><span>Bảng nhớ tạm</span></button>
+</nav>
+<section>
+<h1 id="direction">Đang kết nối…</h1>
+<div id="pick" hidden>
+<p id="destination"></p>
+<label id="file-label" for="file">Tệp cần gửi</label>
+<input id="file" type="file" multiple>
+<label id="folder-label" for="folder">Thư mục cần gửi</label>
+<input id="folder" type="file" webkitdirectory multiple>
+<p id="folder-help" hidden>Trình duyệt có thể không hỗ trợ chọn thư mục. Bạn có thể gửi ZIP ở mục Tệp.</p>
+</div>
+<div id="download" hidden><p id="waiting-file">Đang chờ máy tính chọn nội dung…</p><ul id="files"></ul></div>
+<div id="text" hidden>
+<label id="text-label" for="value">Văn bản</label>
+<textarea id="value" maxlength="262144" spellcheck="false"></textarea>
+<button type="button" id="paste">Dán từ bảng nhớ tạm</button>
+<button type="button" id="text-action" class="action"></button>
+</div>
+<progress id="progress" max="100" value="0" hidden aria-label="Tiến độ truyền"></progress>
 <p id="status" role="status" aria-live="polite"></p>
-</section></main>
+</section>
+</main>
 </body>
 </html>
