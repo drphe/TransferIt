@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use style::{ButtonStyle, Icon, Palette, button, card, heading, title};
+use style::{ButtonStyle, CONTROL_HEIGHT, Icon, Palette, button, card, heading, title};
 use tokio::runtime::Runtime;
 
 pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
@@ -265,6 +265,7 @@ struct App {
     send_folder: Option<String>,
     folder_task: Option<tokio::task::JoinHandle<Result<String>>>,
     transfer_kind: Kind,
+    new_share_kind: ShareKind,
     note_draft: String,
     last_clipboard: Option<u64>,
     send_qr: Option<TransferQr>,
@@ -317,6 +318,7 @@ impl App {
             send_folder: None,
             folder_task: None,
             transfer_kind: Kind::File,
+            new_share_kind: ShareKind::Media,
             note_draft: String::new(),
             last_clipboard: None,
             send_qr: None,
@@ -374,9 +376,30 @@ impl App {
         let received = None;
         match Server::start(&self.config, &self.runtime, self.log.clone(), received) {
             Ok(server) => {
+                let skipped = self
+                    .config
+                    .folders
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !server.share_active(*index))
+                    .count();
                 self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
-                self.save();
+                if self.save() && skipped > 0 {
+                    let lang = self.config.language;
+                    self.notice = Some((
+                        true,
+                        if lang == Language::Vietnamese {
+                            format!(
+                                "Máy chủ đã khởi động. Đã bỏ qua {skipped} thư mục chia sẻ. Xem Nhật ký để biết chi tiết."
+                            )
+                        } else {
+                            format!(
+                                "Server started. Skipped {skipped} shared folder(s). See Logs for details."
+                            )
+                        },
+                    ));
+                }
             }
             Err(error) => self.report(error),
         }
@@ -591,6 +614,9 @@ impl App {
     }
 
     fn apply_local_name(&mut self) {
+        if self.server.is_some() {
+            return;
+        }
         let lang = self.config.language;
         let mut next = self.config.clone();
         next.local_name = self.local_name_edit.trim().to_owned();
@@ -599,9 +625,6 @@ impl App {
                 "Bật truy cập LAN trước khi đặt tên",
                 "Enable LAN access before setting a hostname",
             ))?;
-            if let Some(server) = &mut self.server {
-                server.rename_host(&hostname, next.https, lang)?;
-            }
             next.local_name = hostname;
             Ok(())
         })();
@@ -623,6 +646,16 @@ impl App {
             .map(|server| server.addr.port().to_string())
             .unwrap_or_else(|| self.config.port.trim().to_owned());
         format!("{protocol}://{host}:{port}/")
+    }
+
+    fn server_endpoint(&self, hostname: Option<&str>, ip: Option<std::net::Ipv4Addr>) -> String {
+        if let Some(hostname) = hostname {
+            self.url(hostname)
+        } else if let Some(ip) = ip {
+            self.url(&ip.to_string())
+        } else {
+            self.url("127.0.0.1")
+        }
     }
 
     fn copy_address(&mut self, value: String, confirmation: &str) {
@@ -650,12 +683,7 @@ impl App {
         let palette = Palette::get(ui);
         let ip = self.config.lan.then(server::local_ip).flatten();
         let host = self.config.hostname().ok().flatten();
-        let endpoint = self.url(
-            &host
-                .clone()
-                .or_else(|| ip.map(|addr| addr.to_string()))
-                .unwrap_or_else(|| "127.0.0.1".into()),
-        );
+        let endpoint = self.server_endpoint(host.as_deref(), ip);
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 heading(
@@ -753,17 +781,16 @@ impl App {
         ui.add_space(12.0);
         card(ui, |ui| {
             if self.config.lan {
-                ui.add_enabled_ui(self.after_stop.is_none(), |ui| {
+                ui.add_enabled_ui(self.server.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(lang.text("Tên máy chủ trong LAN", "Server hostname on the LAN"));
-                        let field = ui.add(
-                            TextEdit::singleline(&mut self.local_name_edit).desired_width(176.0),
-                        );
+                        let field = ui.add(input_line(&mut self.local_name_edit, 176.0));
                         let changed = self.local_name_edit != self.config.local_name;
                         if ui
                             .add_enabled(
                                 changed,
-                                egui::Button::new(lang.text("Áp dụng tên", "Apply hostname")),
+                                egui::Button::new(lang.text("Áp dụng tên", "Apply hostname"))
+                                    .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
                             )
                             .pointer()
                             .clicked()
@@ -796,9 +823,7 @@ impl App {
                         .changed();
                     ui.add_space(17.0);
                     ui.label(lang.text("Cổng", "Port"));
-                    self.dirty |= ui
-                        .add(TextEdit::singleline(&mut self.config.port).desired_width(68.0))
-                        .changed();
+                    self.dirty |= ui.add(input_line(&mut self.config.port, 68.0)).changed();
                 });
                 self.dirty |= ui
                     .checkbox(
@@ -820,32 +845,38 @@ impl App {
                     );
                 }
                 if self.config.https {
-                    self.dirty |= choose_file(
-                        ui,
-                        lang.text("Chứng chỉ PEM", "PEM certificate"),
-                        &mut self.config.cert_file,
-                    );
-                    self.dirty |= choose_file(
-                        ui,
-                        lang.text("Khóa riêng PEM", "PEM private key"),
-                        &mut self.config.key_file,
-                    );
+                    self.dirty |= ui
+                        .checkbox(
+                            &mut self.config.local_pem,
+                            lang.text("Sử dụng Chứng chỉ PEM local", "Use local PEM certificate"),
+                        )
+                        .pointer()
+                        .changed();
+                    if !self.config.local_pem {
+                        self.dirty |= choose_file(
+                            ui,
+                            lang.text("Chứng chỉ PEM", "PEM certificate"),
+                            &mut self.config.cert_file,
+                        );
+                        self.dirty |= choose_file(
+                            ui,
+                            lang.text("Khóa riêng PEM", "PEM private key"),
+                            &mut self.config.key_file,
+                        );
+                    }
                 }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         ui.label(lang.text("Tên đăng nhập", "Username"));
-                        self.dirty |= ui
-                            .add(TextEdit::singleline(&mut self.config.user).desired_width(155.0))
-                            .changed();
+                        self.dirty |= ui.add(input_line(&mut self.config.user, 155.0)).changed();
                     });
                     ui.vertical(|ui| {
                         ui.label(lang.text("Mật khẩu", "Password"));
                         self.dirty |= ui
                             .add(
-                                TextEdit::singleline(&mut self.config.password)
-                                    .password(!self.show_password)
-                                    .desired_width(165.0),
+                                input_line(&mut self.config.password, 165.0)
+                                    .password(!self.show_password),
                             )
                             .changed();
                     });
@@ -932,6 +963,7 @@ impl App {
                 }
                 TransferMode::Send => {
                     self.send_files.clear();
+                    self.note_draft.clear();
                     self.send_folder = None;
                     self.folder_task = None;
                     self.send_qr = Some(qr);
@@ -1149,11 +1181,6 @@ impl App {
                     (Kind::File, Icon::File, lang.text("Tệp", "Files")),
                     (Kind::Folder, Icon::Folder, lang.text("Thư mục", "Folder")),
                     (Kind::Note, Icon::Note, lang.text("Ghi chú", "Note")),
-                    (
-                        Kind::Clipboard,
-                        Icon::Clipboard,
-                        lang.text("Bảng nhớ tạm", "Clipboard"),
-                    ),
                 ] {
                     if button(
                         ui,
@@ -1183,9 +1210,10 @@ impl App {
                         ButtonStyle::Secondary,
                     )
                     .clicked();
-                    if let Some(qr) = self
+                    if let Some(url) = self
                         .active_transfer_qr()
                         .filter(|_| session.as_ref().is_some_and(|state| !state.paired))
+                        .map(|qr| qr.url.clone())
                     {
                         if button(
                             ui,
@@ -1195,7 +1223,7 @@ impl App {
                         )
                         .clicked()
                         {
-                            ui.ctx().copy_text(qr.url.clone());
+                            self.copy_address(url, lang.text("Đã sao chép URL.", "URL copied."));
                         }
                     }
                     regenerate
@@ -1240,14 +1268,7 @@ impl App {
             );
             match self.transfer_kind {
                 Kind::File | Kind::Folder => self.transfer_files(ui),
-                Kind::Note | Kind::Clipboard => {
-                    let text = if state.kind == self.transfer_kind {
-                        state.text.as_deref()
-                    } else {
-                        None
-                    };
-                    self.transfer_text(ui, text, state.clipboard_revision);
-                }
+                Kind::Note => self.transfer_text(ui, &state),
             }
         });
     }
@@ -1341,77 +1362,91 @@ impl App {
         }
     }
 
-    fn transfer_text(&mut self, ui: &mut Ui, text: Option<&str>, revision: u64) {
+    fn transfer_text(&mut self, ui: &mut Ui, state: &crate::transfer::Snapshot) {
         let lang = self.config.language;
-        let clipboard = self.transfer_kind == Kind::Clipboard;
         if self.transfer_mode == TransferMode::Receive {
-            let Some(mut text) = text else {
-                ui.label(lang.text(
-                    "Đang chờ nội dung từ điện thoại…",
-                    "Waiting for text from the phone…",
-                ));
-                return;
-            };
-            if clipboard && self.last_clipboard != Some(revision) {
-                self.last_clipboard = Some(revision);
-                self.copy_address(
-                    text.to_owned(),
-                    lang.text("Đã chép vào bảng nhớ tạm.", "Copied to the clipboard."),
-                );
+            if let Some(clipboard) = &state.clipboard {
+                if self.last_clipboard != Some(state.clipboard_revision) {
+                    self.last_clipboard = Some(state.clipboard_revision);
+                    self.copy_address(
+                        clipboard.clone(),
+                        lang.text("Đã chép vào bảng nhớ tạm.", "Copied to the clipboard."),
+                    );
+                }
             }
+            let content = state.text.as_deref().unwrap_or_default();
+            let mut readonly = content;
             ui.add(
-                TextEdit::multiline(&mut text)
+                TextEdit::multiline(&mut readonly)
                     .desired_width(f32::INFINITY)
-                    .desired_rows(5),
+                    .desired_rows(5)
+                    .hint_text(lang.text("Đang chờ ghi chú…", "Waiting for a note…")),
             );
-            if button(
-                ui,
-                Icon::Copy,
-                lang.text("Sao chép", "Copy"),
-                ButtonStyle::Secondary,
-            )
-            .clicked()
+            if ui
+                .add_enabled_ui(!content.is_empty(), |ui| {
+                    button(
+                        ui,
+                        Icon::Copy,
+                        lang.text("Sao chép", "Copy"),
+                        ButtonStyle::Secondary,
+                    )
+                })
+                .inner
+                .clicked()
             {
-                self.copy_address(text.to_owned(), lang.text("Đã sao chép.", "Copied."));
+                self.copy_address(content.to_owned(), lang.text("Đã sao chép.", "Copied."));
             }
             return;
         }
-        if !clipboard {
-            ui.add(
+        if ui
+            .add(
                 TextEdit::multiline(&mut self.note_draft)
                     .desired_width(f32::INFINITY)
                     .desired_rows(5)
-                    .hint_text(lang.text("Nhập ghi chú…", "Write a note…")),
-            );
+                    .hint_text(lang.text(
+                        "Nhập ghi chú để gửi trực tiếp…",
+                        "Type to send a live note…",
+                    )),
+            )
+            .changed()
+        {
+            if let Err(error) = self.send_note(false, self.note_draft.clone()) {
+                self.report(error);
+            }
         }
-        let label = if clipboard {
-            lang.text("Gửi bảng nhớ tạm", "Send clipboard")
-        } else {
-            lang.text("Gửi ghi chú", "Send note")
-        };
-        if button(ui, Icon::Upload, label, ButtonStyle::Primary).clicked() {
+        if button(
+            ui,
+            Icon::Clipboard,
+            lang.text("Gửi bảng nhớ tạm", "Send clipboard"),
+            ButtonStyle::Secondary,
+        )
+        .clicked()
+        {
             let result = (|| -> Result<()> {
-                let text = if clipboard {
-                    if self.clipboard.is_none() {
-                        self.clipboard = Some(arboard::Clipboard::new()?);
-                    }
-                    self.clipboard.as_mut().unwrap().get_text()?
-                } else {
-                    self.note_draft.clone()
-                };
-                let server = self.server.as_ref().context("Server unavailable")?;
-                let qr = self.active_transfer_qr().context("Session unavailable")?;
-                server
-                    .transfers
-                    .send_text(&qr.ticket, self.transfer_kind, text)
+                if self.clipboard.is_none() {
+                    self.clipboard = Some(arboard::Clipboard::new()?);
+                }
+                let text = self.clipboard.as_mut().unwrap().get_text()?;
+                self.send_note(true, text.clone())?;
+                self.note_draft = text;
+                Ok(())
             })();
             match result {
                 Ok(()) => {
-                    self.notice = Some((true, lang.text("Đã gửi văn bản.", "Text sent.").into()))
+                    self.notice = Some((
+                        true,
+                        lang.text("Đã gửi bảng nhớ tạm.", "Clipboard sent.").into(),
+                    ))
                 }
-                Err(err) => self.report(err),
+                Err(error) => self.report(error),
             }
         }
+    }
+
+    fn send_note(&self, clipboard: bool, text: String) -> Result<()> {
+        let server = self.server.as_ref().context("Server unavailable")?;
+        let qr = self.active_transfer_qr().context("Session unavailable")?;
+        server.transfers.send_text(&qr.ticket, clipboard, text)
     }
 
     fn about_page(&self, ui: &mut Ui) {
@@ -1431,71 +1466,238 @@ impl App {
                 ui.hyperlink_to("058258099", "tel:058258099");
             });
         });
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.label(title(
+                format!(
+                    "{} v{}",
+                    lang.text("Mới trong", "New in"),
+                    env!("CARGO_PKG_VERSION")
+                ),
+                17.0,
+            ));
+            for change in [
+                lang.text(
+                    "Thêm và bỏ chia sẻ trong lúc máy chủ chạy. Nhật ký ghi lại thư mục lỗi.",
+                    "Add and remove shares while the server runs. Unavailable folders are logged.",
+                ),
+                lang.text(
+                    "Gửi ghi chú trực tiếp và gửi văn bản từ bảng nhớ tạm.",
+                    "Send live notes and text from the clipboard.",
+                ),
+                lang.text(
+                    "Thư viện có giao diện sáng, tối và theo hệ thống.",
+                    "The library has light, dark, and system themes.",
+                ),
+                lang.text(
+                    "HTTPS có thể tự tạo PEM. Nhật ký hiển thị giờ máy, IP và thiết bị.",
+                    "HTTPS can generate PEM files. Logs show local time, IP, and device details.",
+                ),
+            ] {
+                ui.label(format!("• {change}"));
+            }
+        });
     }
 
     fn shares_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         card(ui, |ui| {
-            ui.add_enabled_ui(self.server.is_none(), |ui| {
-                ui.horizontal(|ui| {
-                    heading(ui, Icon::Folder, lang.text("Danh sách thư mục", "Folder list"), 17.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, Icon::Plus, lang.text("Thêm thư mục", "Add folder"), ButtonStyle::Secondary).clicked() {
-                            if let Some(path) = rfd::FileDialog::new().set_title(lang.text("Chọn thư mục chia sẻ", "Choose a shared folder")).pick_folder() {
-                                let stem = path.file_name().unwrap_or_default().to_string_lossy()
-                                    .chars().map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' })
-                                    .collect::<String>();
-                                let stem = stem.trim_matches('-');
-                                let stem = if stem.is_empty() { "share" } else { stem };
-                                let mut name = stem.to_owned();
-                                let mut suffix = 2;
-                                while self.config.folders.iter().any(|share| share.name.eq_ignore_ascii_case(&name)) {
-                                    name = format!("{stem}-{suffix}");
-                                    suffix += 1;
-                                }
-                                self.config.folders.push(Share { name, path, ..Share::default() });
-                                self.dirty = true;
-                            }
+            ui.horizontal_wrapped(|ui| {
+                heading(
+                    ui,
+                    Icon::Folder,
+                    lang.text("Danh sách thư mục", "Folder list"),
+                    17.0,
+                );
+                ui.add_enabled_ui(self.after_stop.is_none(), |ui| {
+                    share_kind(ui, "new-kind", &mut self.new_share_kind);
+                    if button(
+                        ui,
+                        Icon::Plus,
+                        lang.text("Thêm thư mục", "Add folder"),
+                        ButtonStyle::Secondary,
+                    )
+                    .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_title(lang.text("Chọn thư mục chia sẻ", "Choose a shared folder"))
+                            .pick_folder()
+                        {
+                            self.add_shared_folder(path);
                         }
-                    });
+                    }
                 });
-                ui.label(RichText::new(lang.text("Media · WebDAV thông thường     Document · Thư viện lưới và bảng trong trình duyệt", "Media · Standard WebDAV     Document · Grid and table views in the browser")).color(palette.muted));
-                if self.config.folders.is_empty() {
-                    ui.label(RichText::new(lang.text("Chưa có thư mục chia sẻ.", "No shared folders.")).color(palette.muted));
-                }
-                let mut remove = None;
-                for (index,share) in self.config.folders.iter_mut().enumerate() {
-                    ui.separator();
-                    ui.push_id(index, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+            });
+            ui.label(RichText::new(lang.text(
+                "Media · WebDAV thông thường     Document · Thư viện lưới và bảng trong trình duyệt",
+                "Media · Standard WebDAV     Document · Grid and table views in the browser"
+            )).color(palette.muted));
+            if self.config.folders.is_empty() {
+                ui.label(
+                    RichText::new(lang.text("Chưa có thư mục chia sẻ.", "No shared folders."))
+                        .color(palette.muted),
+                );
+            }
+            let mut remove = None;
+            for (index, share) in self.config.folders.iter_mut().enumerate() {
+                let present = share.path.is_dir();
+                let active = present
+                    && self
+                        .server
+                        .as_ref()
+                        .is_none_or(|server| server.share_active(index));
+                ui.separator();
+                ui.push_id(index, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if active && self.server.is_none() {
                             ui.label(lang.text("Tên URL", "URL name"));
-                            self.dirty |= ui.add(TextEdit::singleline(&mut share.name).desired_width(118.0)).changed();
+                            self.dirty |= ui.add(input_line(&mut share.name, 118.0)).changed();
                             ui.label(lang.text("Kiểu", "Type"));
-                            egui::ComboBox::from_id_salt("kind")
-                                .width(100.0).selected_text(match share.kind { ShareKind::Media => "Media", ShareKind::Document => "Document" })
-                                .show_ui(ui, |ui| {
-                                    self.dirty |= ui.selectable_value(&mut share.kind, ShareKind::Media,"Media").pointer().changed();
-                                    self.dirty |= ui.selectable_value(&mut share.kind, ShareKind::Document,"Document").pointer().changed();
-                                }).response.pointer();
-                            self.dirty |= ui.checkbox(&mut share.readonly,lang.text("Chỉ đọc", "Read-only")).pointer().changed();
-                            if ui.button(lang.text("Đổi thư mục", "Change folder")).pointer().clicked() {
-                                if let Some(path) = rfd::FileDialog::new().set_title(lang.text("Đổi thư mục", "Change folder")).set_directory(&share.path).pick_folder() {
+                            self.dirty |= share_kind(ui, "kind", &mut share.kind);
+                            self.dirty |= ui
+                                .checkbox(&mut share.readonly, lang.text("Chỉ đọc", "Read-only"))
+                                .pointer()
+                                .changed();
+                            if button(
+                                ui,
+                                Icon::Folder,
+                                lang.text("Đổi thư mục", "Change folder"),
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title(lang.text("Đổi thư mục", "Change folder"))
+                                    .set_directory(&share.path)
+                                    .pick_folder()
+                                {
                                     share.path = path;
                                     self.dirty = true;
                                 }
                             }
-                            if ui.button(RichText::new(lang.text("Bỏ chia sẻ", "Stop sharing")).color(palette.error)).pointer().clicked() { remove = Some(index); }
-                        });
-                        ui.label(RichText::new(share.path.display().to_string()).color(palette.muted));
+                        } else {
+                            ui.label(title(format!("/{}", share.name), 15.0));
+                            if !active {
+                                ui.label(
+                                    RichText::new(if present {
+                                        lang.text("Chia sẻ chưa hoạt động", "Share is inactive")
+                                    } else {
+                                        lang.text("Không tìm thấy thư mục", "Folder unavailable")
+                                    })
+                                    .color(palette.error),
+                                );
+                            } else {
+                                ui.label(share_kind_label(share.kind));
+                                if share.readonly {
+                                    ui.label(lang.text("Chỉ đọc", "Read-only"));
+                                }
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                self.after_stop.is_none(),
+                                egui::Button::new(
+                                    RichText::new(lang.text("Bỏ chia sẻ", "Stop sharing"))
+                                        .color(palette.error),
+                                )
+                                .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
+                            )
+                            .pointer()
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
                     });
-                }
-                if let Some(index) = remove { self.config.folders.remove(index); self.dirty = true; }
-            });
+                    ui.label(RichText::new(share.path.display().to_string()).color(palette.muted));
+                });
+            }
+            if let Some(index) = remove {
+                self.confirm_remove_share(index);
+            }
         });
     }
 
-    fn logs_page(&self, ui: &mut Ui) {
+    fn add_shared_folder(&mut self, path: PathBuf) {
+        let stem = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>();
+        let stem = stem.trim_matches('-');
+        let stem = if stem.is_empty() { "share" } else { stem };
+        let mut name = stem.to_owned();
+        let mut suffix = 2;
+        while self
+            .config
+            .folders
+            .iter()
+            .any(|share| share.name.trim().eq_ignore_ascii_case(&name))
+        {
+            name = format!("{stem}-{suffix}");
+            suffix += 1;
+        }
+        let share = Share {
+            name,
+            path,
+            kind: self.new_share_kind,
+            ..Share::default()
+        };
+        if let Some(server) = &mut self.server {
+            if let Err(error) = server.add_share(&share, self.config.language) {
+                self.report(error);
+                return;
+            }
+        }
+        self.config.folders.push(share);
+        self.dirty = true;
+        if self.server.is_some() {
+            self.save();
+        }
+    }
+
+    fn confirm_remove_share(&mut self, index: usize) {
+        let lang = self.config.language;
+        let share = &self.config.folders[index];
+        let confirmed = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(lang.text("Bỏ chia sẻ thư mục", "Stop sharing folder"))
+            .set_description(format!(
+                "{}
+
+{}",
+                share.path.display(),
+                lang.text(
+                    "Thư mục sẽ không còn được chia sẻ. Tệp trên máy tính vẫn được giữ.",
+                    "This folder will no longer be shared. Local files will be kept."
+                ),
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes;
+        if !confirmed {
+            return;
+        }
+        if let Some(server) = &mut self.server {
+            if let Err(error) = server.remove_share(index, lang) {
+                self.report(error);
+                return;
+            }
+        }
+        self.config.folders.remove(index);
+        self.dirty = true;
+        self.save();
+    }
+
+    fn logs_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         card(ui, |ui| {
@@ -1515,6 +1717,20 @@ impl App {
                     {
                         self.log.clear();
                     }
+                    if self.server.is_some()
+                        && button(
+                            ui,
+                            Icon::Link,
+                            lang.text("Sao chép URL", "Copy URL"),
+                            ButtonStyle::Secondary,
+                        )
+                        .clicked()
+                    {
+                        let hostname = self.config.hostname().ok().flatten();
+                        let ip = self.config.lan.then(server::local_ip).flatten();
+                        let url = self.server_endpoint(hostname.as_deref(), ip);
+                        self.copy_address(url, lang.text("Đã sao chép URL.", "URL copied."));
+                    }
                     if button(
                         ui,
                         Icon::Copy,
@@ -1523,7 +1739,10 @@ impl App {
                     )
                     .clicked()
                     {
-                        ui.ctx().copy_text(logs.join("\n"));
+                        self.copy_address(
+                            logs.join("\n"),
+                            lang.text("Đã sao chép nhật ký.", "Log copied."),
+                        );
                     }
                 });
             });
@@ -1578,7 +1797,14 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     Icon::Transfer.badge(ui, 38.0, palette.primary, palette.primary_text);
-                    ui.label(title(crate::APP_NAME, 23.0).color(palette.text));
+                    ui.vertical(|ui| {
+                        ui.label(title(crate::APP_NAME, 23.0).color(palette.text));
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                    });
                 });
                 ui.add_space(25.0);
                 for page in [
@@ -1799,6 +2025,38 @@ impl eframe::App for App {
                     });
             });
     }
+}
+
+fn input_line(text: &mut String, width: f32) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .desired_width(width)
+        .min_size(Vec2::new(0.0, CONTROL_HEIGHT))
+        .vertical_align(Align::Center)
+}
+
+fn share_kind_label(kind: ShareKind) -> &'static str {
+    match kind {
+        ShareKind::Media => "Media",
+        ShareKind::Document => "Document",
+    }
+}
+
+fn share_kind(ui: &mut Ui, id: &str, value: &mut ShareKind) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(100.0)
+        .selected_text(share_kind_label(*value))
+        .show_ui(ui, |ui| {
+            for kind in [ShareKind::Media, ShareKind::Document] {
+                changed |= ui
+                    .selectable_value(value, kind, share_kind_label(kind))
+                    .pointer()
+                    .changed();
+            }
+        })
+        .response
+        .pointer();
+    changed
 }
 
 fn choose_file(ui: &mut Ui, label: &str, path: &mut PathBuf) -> bool {

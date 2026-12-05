@@ -1,5 +1,32 @@
 (() => {
+    const themeChoices = Array.from(document.querySelectorAll("[data-theme-choice]"));
+    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    let theme = "system";
+    try {
+        const saved = localStorage.getItem("tranferit-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+    } catch { /* Theme remains available for this page. */ }
+
+    function applyTheme() {
+        document.documentElement.dataset.theme = theme === "system" ? (systemTheme.matches ? "dark" : "light") : theme;
+        for (const button of themeChoices) {
+            button.setAttribute("aria-pressed", String(button.dataset.themeChoice === theme));
+        }
+    }
+
+    for (const button of themeChoices) {
+        button.addEventListener("click", () => {
+            theme = button.dataset.themeChoice;
+            try { localStorage.setItem("tranferit-theme", theme); } catch { /* Keep the current theme. */ }
+            applyTheme();
+        });
+    }
+    systemTheme.addEventListener("change", applyTheme);
+    applyTheme();
+
+
     const form = document.querySelector(".search");
+    if (!form) return;
     const input = document.querySelector("#library-query");
     const results = document.querySelector("#library-results");
     const status = document.querySelector("#search-status");

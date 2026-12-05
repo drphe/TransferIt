@@ -14,6 +14,7 @@ pub struct Config {
     #[serde(default)]
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
+    pub local_pem: bool,
     pub user: String,
     pub password: String,
     pub cert_file: PathBuf,
@@ -89,6 +90,7 @@ impl Default for Config {
             language: Language::default(),
             start_server_on_launch: Some(false),
             https: false,
+            local_pem: false,
             user: "admin".into(),
             password: String::new(),
             cert_file: PathBuf::new(),
@@ -99,7 +101,7 @@ impl Default for Config {
     }
 }
 
-fn path() -> Result<PathBuf> {
+pub(crate) fn data_dir() -> Result<PathBuf> {
     let base = if cfg!(windows) {
         env::var_os("LOCALAPPDATA").or_else(|| env::var_os("APPDATA"))
     } else {
@@ -108,8 +110,7 @@ fn path() -> Result<PathBuf> {
     };
     Ok(
         PathBuf::from(base.context("Không tìm thấy thư mục cấu hình hệ điều hành")?)
-            .join("MiniWebDAV")
-            .join("settings-rust.json"),
+            .join("MiniWebDAV"),
     )
 }
 
@@ -140,7 +141,7 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let target = path()?;
+        let target = data_dir()?.join("settings-rust.json");
         match fs::read(&target) {
             Ok(data) => return serde_json::from_slice(&data).context("Cấu hình Rust không hợp lệ"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -164,7 +165,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        let target = path()?;
+        let target = data_dir()?.join("settings-rust.json");
         let directory = target.parent().context(
             self.language
                 .text("Đường dẫn cấu hình không hợp lệ", "Invalid settings path"),

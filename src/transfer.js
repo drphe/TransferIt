@@ -3,7 +3,8 @@
     const controls = [...document.querySelectorAll("[data-kind]")];
     const base = location.pathname.replace(/\/$/, "");
     const value = byId("value");
-    const drafts = { note: "", clipboard: "" };
+    let draft = "", noteTimer, noteSend = Promise.resolve(), pasteArmed = false;
+    let clipboardRevision = 0, clipboardToCopy;
     let state, busy = false, expired = false, checking = false, revision = 0;
 
     function message(text, error = false) {
@@ -23,8 +24,7 @@
         const filesChanged = switched || JSON.stringify(state?.files) !== JSON.stringify(next.files);
         state = next;
         const folder = state.kind === "folder";
-        const clipboard = state.kind === "clipboard";
-        const text = clipboard || state.kind === "note";
+        const text = state.kind === "note";
         byId("direction").textContent = state.upload ? "Gửi sang máy tính" : "Nhận từ máy tính";
         controls.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.kind === state.kind)));
         byId("pick").hidden = text || !state.upload;
@@ -49,13 +49,30 @@
                 return row;
             }));
         }
-        value.readOnly = !state.upload;
+        value.readOnly = busy || !state.upload;
         if (text && !state.upload && value.value !== (state.text ?? "")) value.value = state.text ?? "";
-        if (text && state.upload && switched) value.value = drafts[state.kind];
-        byId("text-label").textContent = clipboard ? "Văn bản trong bảng nhớ tạm" : "Ghi chú";
-        byId("paste").hidden = !(clipboard && state.upload);
-        byId("text-action").textContent = state.upload ? "Gửi văn bản" : "Sao chép vào bảng nhớ tạm";
-        byId("text-action").disabled = busy || (!state.upload && !state.text);
+        if (text && state.upload && switched) value.value = draft;
+        value.placeholder = state.upload ? "Nhập ghi chú để gửi trực tiếp…" : "Đang chờ ghi chú…";
+        byId("paste").hidden = !state.upload;
+        byId("text-action").hidden = state.upload;
+        byId("text-action").disabled = !state.text && !clipboardToCopy;
+        if (text && !state.upload && state.clipboard_revision !== clipboardRevision && state.clipboard) {
+            clipboardRevision = state.clipboard_revision;
+            const content = state.clipboard;
+            clipboardToCopy = content;
+            byId("text-action").disabled = false;
+            const manual = () => message("Đã nhận bảng nhớ tạm. Bấm Sao chép để lưu trên điện thoại.");
+            if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(content).then(() => {
+                    if (clipboardRevision === state.clipboard_revision && clipboardToCopy === content) {
+                        clipboardToCopy = undefined;
+                    }
+                    message("Đã chép vào bảng nhớ tạm.");
+                }, manual);
+            } else {
+                manual();
+            }
+        }
     }
 
     async function refresh() {
@@ -76,7 +93,15 @@
         if (!state || busy || expired || state.kind === button.dataset.kind) return;
         busy = true;
         revision++;
+        value.readOnly = true;
+        pasteArmed = false;
         try {
+            if (noteTimer !== undefined) {
+                clearTimeout(noteTimer);
+                noteTimer = undefined;
+                await sendText("/note", draft);
+            }
+            await noteSend;
             await request("/kind", "PUT", button.dataset.kind);
             message("");
         } catch (error) {
@@ -87,42 +112,95 @@
         }
     }));
 
-    value.addEventListener("input", () => {
-        if (!value.readOnly && state) drafts[state.kind] = value.value;
+    function sendText(endpoint, content) {
+        noteSend = noteSend.then(async () => {
+            if (expired || state?.kind !== "note") return;
+            try {
+                await request(endpoint, "PUT", content);
+                message(endpoint === "/clipboard" ? "Đã gửi bảng nhớ tạm." : "");
+            } catch (error) {
+                message(error.message, true);
+            }
+        });
+        return noteSend;
+    }
+
+    function updateDraft() {
+        if (value.readOnly || state?.kind !== "note") return;
+        draft = value.value;
+        clearTimeout(noteTimer);
+        noteTimer = setTimeout(() => {
+            noteTimer = undefined;
+            sendText("/note", draft);
+        }, 160);
+    }
+
+    value.addEventListener("input", (event) => {
+        if (!event.isComposing) updateDraft();
+    });
+    value.addEventListener("compositionend", updateDraft);
+
+    function sendClipboard(text) {
+        pasteArmed = false;
+        clearTimeout(noteTimer);
+        noteTimer = undefined;
+        draft = value.value = text;
+        return sendText("/clipboard", text);
+    }
+
+    value.addEventListener("paste", (event) => {
+        if (pasteArmed && !value.readOnly && state?.kind === "note") {
+            const text = event.clipboardData?.getData("text/plain");
+            if (text) {
+                event.preventDefault();
+                sendClipboard(text);
+            }
+        }
     });
 
     byId("paste").addEventListener("click", async () => {
+        if (!state?.upload || state.kind !== "note" || expired || busy) return;
+        const button = byId("paste");
+        button.disabled = true;
         try {
-            if (!navigator.clipboard?.readText) throw new Error();
-            value.value = await navigator.clipboard.readText();
-            drafts.clipboard = value.value;
+            const pasted = await navigator.clipboard?.readText();
+            if (pasted === undefined) throw new Error();
+            if (!pasted) {
+                message("Bảng nhớ tạm không có văn bản.", true);
+                return;
+            }
+            if (!busy && state?.kind === "note") await sendClipboard(pasted);
         } catch {
+            pasteArmed = true;
             value.focus();
-            message("Hãy dán văn bản vào ô bằng lệnh Dán của điện thoại.");
+            message("Dùng lệnh Dán của điện thoại trong ô ghi chú để gửi bảng nhớ tạm.");
+        } finally {
+            button.disabled = false;
         }
     });
 
     byId("text-action").addEventListener("click", async () => {
-        if (!state || busy) return;
-        if (state.upload) {
-            try {
-                await request("/" + state.kind, "PUT", value.value);
-                message("Đã gửi văn bản.");
-            } catch (error) {
-                message(error.message, true);
-            }
-            return;
-        }
+        const content = clipboardToCopy ?? state?.text;
+        if (!state || state.upload || !content) return;
         try {
             if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(value.value);
+                await navigator.clipboard.writeText(content);
             } else {
-                value.focus();
-                value.select();
-                if (!document.execCommand("copy")) throw new Error();
+                const copy = (event) => {
+                    event.clipboardData.setData("text/plain", content);
+                    event.preventDefault();
+                };
+                document.addEventListener("copy", copy);
+                try {
+                    if (!document.execCommand("copy")) throw new Error();
+                } finally {
+                    document.removeEventListener("copy", copy);
+                }
             }
+            if (clipboardToCopy === content) clipboardToCopy = undefined;
             message("Đã chép vào bảng nhớ tạm.");
         } catch {
+            value.value = content;
             value.focus();
             value.select();
             message("Hãy dùng lệnh Sao chép của điện thoại để lưu văn bản.");
@@ -188,5 +266,5 @@
         });
     }
     refresh();
-    setInterval(refresh, 1000);
+    setInterval(refresh, 450);
 })();

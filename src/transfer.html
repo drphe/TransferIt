@@ -40,7 +40,6 @@ progress { width: 100%; accent-color: #0d6862; }
 <button type="button" data-kind="file" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v5h4"/></svg><span>Tệp</span></button>
 <button type="button" data-kind="folder" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 3h9v11H3z"/></svg><span>Thư mục</span></button>
 <button type="button" data-kind="note" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5z M8 9h8 M8 13h8 M8 17h5"/></svg><span>Ghi chú</span></button>
-<button type="button" data-kind="clipboard" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5H5v16h14V5h-3 M8 3h8v5H8z M8 13h8 M8 17h6"/></svg><span>Bảng nhớ tạm</span></button>
 </nav>
 <section>
 <h1 id="direction">Đang kết nối…</h1>
@@ -54,10 +53,10 @@ progress { width: 100%; accent-color: #0d6862; }
 </div>
 <div id="download" hidden><p id="waiting-file">Đang chờ máy tính chọn nội dung…</p><ul id="files"></ul></div>
 <div id="text" hidden>
-<label id="text-label" for="value">Văn bản</label>
+<label id="text-label" for="value">Ghi chú</label>
 <textarea id="value" maxlength="262144" spellcheck="false"></textarea>
-<button type="button" id="paste">Dán từ bảng nhớ tạm</button>
-<button type="button" id="text-action" class="action"></button>
+<button type="button" id="paste">Gửi bảng nhớ tạm</button>
+<button type="button" id="text-action" class="action">Sao chép vào bảng nhớ tạm</button>
 </div>
 <progress id="progress" max="100" value="0" hidden aria-label="Tiến độ truyền"></progress>
 <p id="status" role="status" aria-live="polite"></p>

@@ -429,6 +429,8 @@ pub(super) enum ButtonStyle {
     Choice { selected: bool },
 }
 
+pub(super) const CONTROL_HEIGHT: f32 = 35.0;
+
 pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, style: ButtonStyle) -> Response {
     let palette = Palette::get(ui);
     let (color, fill, stroke) = match style {
@@ -446,7 +448,7 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, style: ButtonStyle) -
         Atom::custom(Id::new("icon"), Vec2::splat(17.0)),
         title(label, 13.0).color(color),
     ))
-    .min_size(Vec2::new(0.0, 35.0));
+    .min_size(Vec2::new(0.0, CONTROL_HEIGHT));
     if matches!(style, ButtonStyle::Navigation { .. }) {
         button = button
             .min_size(Vec2::new(ui.available_width(), 41.0))

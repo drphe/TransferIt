@@ -26,7 +26,7 @@ async fn call(
 }
 
 #[test]
-fn pairing_switches_types_and_keeps_notes_and_clipboard_separate() -> Result<()> {
+fn paired_notes_update_live_and_accept_clipboard_without_switching_type() -> Result<()> {
     tokio::runtime::Runtime::new()?.block_on(async {
         let transfer = Transfers::default();
         let inbound = transfer.issue(None, Language::Vietnamese)?;
@@ -62,8 +62,12 @@ fn pairing_switches_types_and_keeps_notes_and_clipboard_separate() -> Result<()>
             transfer.snapshot(&inbound).unwrap().text.as_deref(),
             Some("Ghi chú từ điện thoại")
         );
-        transfer.set_kind(&inbound, Kind::Clipboard);
-        assert!(transfer.snapshot(&inbound).unwrap().text.is_none());
+        let result = call(&transfer, &inbound, Method::PUT, "/note", None, "").await;
+        assert_eq!(result.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            transfer.snapshot(&inbound).unwrap().text.as_deref(),
+            Some("")
+        );
         assert_eq!(
             call(
                 &transfer,
@@ -91,10 +95,17 @@ fn pairing_switches_types_and_keeps_notes_and_clipboard_separate() -> Result<()>
             .status(),
             StatusCode::NO_CONTENT
         );
-        assert_eq!(transfer.snapshot(&inbound).unwrap().clipboard_revision, 2);
+        let copied = transfer.snapshot(&inbound).unwrap();
+        assert_eq!(copied.clipboard_revision, 2);
+        assert_eq!(copied.text.as_deref(), Some("nội dung đã chép"));
+        assert_eq!(copied.clipboard.as_deref(), Some("nội dung đã chép"));
+        let hidden = call(&transfer, &inbound, Method::GET, "/state", None, "").await;
+        let hidden: serde_json::Value =
+            serde_json::from_slice(&to_bytes(hidden.into_body(), 1024).await?)?;
+        assert!(hidden["text"].is_null() && hidden["clipboard"].is_null());
         assert!(transfer.snapshot(&outbound).unwrap().text.is_none());
         transfer.set_kind(&outbound, Kind::Note);
-        transfer.send_text(&outbound, Kind::Note, "Ghi chú từ PC".into())?;
+        transfer.send_text(&outbound, false, "Ghi chú từ PC".into())?;
         let result = call(&transfer, &outbound, Method::GET, "/state", None, "").await;
         let data: serde_json::Value =
             serde_json::from_slice(&to_bytes(result.into_body(), 1024).await?)?;

@@ -1,13 +1,14 @@
+mod local_tls;
 mod traffic;
 
 use traffic::Traffic;
 pub use traffic::TrafficTotals;
 
-use crate::config::{Config, Language, ShareKind};
+use crate::config::{Config, Language, Share, ShareKind};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -20,7 +21,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use subtle::ConstantTimeEq;
 use tokio::runtime::Runtime;
@@ -36,21 +37,14 @@ struct LogState {
 
 impl Log {
     pub fn add(&self, message: impl std::fmt::Display) {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            % 86400;
         if let Ok(mut inner) = self.0.lock() {
             let entries = &mut inner.entries;
             if entries.len() >= 250 {
                 entries.pop_front();
             }
             entries.push_back(format!(
-                "{:02}:{:02}:{:02} UTC   {message}",
-                time / 3600,
-                time / 60 % 60,
-                time % 60
+                "{}   {message}",
+                local_timestamp(chrono::Local::now().fixed_offset())
             ));
         }
     }
@@ -82,6 +76,7 @@ impl Log {
     }
 }
 
+#[derive(Clone)]
 struct Mounted {
     base: PathBuf,
     prefix: String,
@@ -92,11 +87,102 @@ struct Mounted {
 
 struct Service {
     root: DavHandler,
-    shares: BTreeMap<String, Mounted>,
+    shares: Arc<SharedFolders>,
     credentials: Vec<u8>,
     log: Log,
-    _virtual_root: tempfile::TempDir,
     transfers: crate::transfer::Transfers,
+}
+
+fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
+    let offset = time.offset().local_minus_utc();
+    let minutes = offset.unsigned_abs() / 60;
+    let sign = if offset < 0 { '-' } else { '+' };
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    let zone = if rest == 0 {
+        format!("UTC{sign}{hours}")
+    } else {
+        format!("UTC{sign}{hours}:{rest:02}")
+    };
+    format!("{} {zone}", time.format("%H:%M:%S"))
+}
+
+struct SharedFolders {
+    mounts: Mutex<BTreeMap<String, Mounted>>,
+    root: tempfile::TempDir,
+}
+
+impl SharedFolders {
+    fn add(&self, folder: &Share, lang: Language) -> Result<String> {
+        let name = folder.name.trim().to_ascii_lowercase();
+        ensure!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+            "{}",
+            lang.text(
+                "Tên chia sẻ chỉ dùng chữ cái ASCII, số, dấu gạch ngang và gạch dưới",
+                "Share names can use ASCII letters, digits, hyphens, and underscores"
+            )
+        );
+        let base = fs::canonicalize(&folder.path).with_context(|| {
+            format!(
+                "{} {}",
+                lang.text("Không tìm thấy thư mục", "Could not find folder"),
+                folder.path.display()
+            )
+        })?;
+        ensure!(
+            base.is_dir(),
+            "{}",
+            lang.text(
+                "Đường dẫn chia sẻ phải là thư mục",
+                "The share path must be a folder"
+            )
+        );
+
+        let prefix = format!("/{name}");
+        let mut builder = DavHandler::builder()
+            .filesystem(LocalFs::new(&base, false, false, false))
+            .strip_prefix(&prefix)
+            .hide_symlinks(true)
+            .autoindex(true);
+        if folder.readonly {
+            builder = builder.methods(DavMethodSet::WEBDAV_RO);
+        } else {
+            builder = builder.locksystem(MemLs::new());
+        }
+        let mut mounts = self.mounts.lock().unwrap();
+        ensure!(
+            !mounts.contains_key(&name),
+            "{} {name}",
+            lang.text("Tên chia sẻ bị trùng", "Duplicate share name")
+        );
+        fs::create_dir(self.root.path().join(&name))?;
+        mounts.insert(
+            name.clone(),
+            Mounted {
+                base,
+                prefix,
+                dav: builder.build_handler(),
+                readonly: folder.readonly,
+                kind: folder.kind,
+            },
+        );
+        Ok(name)
+    }
+
+    fn remove(&self, name: &str) -> Result<()> {
+        let mut mounts = self.mounts.lock().unwrap();
+        let removed = fs::remove_dir(self.root.path().join(name));
+        if let Err(error) = removed {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+        mounts.remove(name);
+        Ok(())
+    }
 }
 
 pub fn is_link(info: &fs::Metadata) -> bool {
@@ -193,7 +279,45 @@ fn tree_has_no_links(root: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-async fn serve(State(state): State<Arc<Service>>, request: Request) -> Response {
+fn client_device(headers: &axum::http::HeaderMap) -> String {
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let platform = [
+        ("ipad", "iPad"),
+        ("iphone", "iPhone"),
+        ("ipod", "iPod"),
+        ("android", "Android"),
+        ("windows", "Windows"),
+        ("macintosh", "Mac"),
+        ("cros", "ChromeOS"),
+        ("linux", "Linux"),
+    ]
+    .iter()
+    .find_map(|(key, label)| agent.contains(key).then_some(*label));
+    let model = ["x-device-name", "sec-ch-ua-model"].iter().find_map(|key| {
+        let raw = headers.get(*key)?.to_str().ok()?.trim_matches(['"', ' ']);
+        let value: String = raw.chars().filter(|c| !c.is_control()).take(64).collect();
+        (!value.trim().is_empty()).then_some(value)
+    });
+    match (platform, model) {
+        (Some(platform), Some(model)) if !platform.eq_ignore_ascii_case(&model) => {
+            format!("{platform} ({model}) ")
+        }
+        (Some(platform), _) => format!("{platform} "),
+        (None, Some(model)) => format!("{model} "),
+        (None, None) => String::new(),
+    }
+}
+
+async fn serve(
+    State(state): State<Arc<Service>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let device = client_device(request.headers());
     let method = request.method().clone();
     let path = request.uri().path();
     let uri = if path.starts_with(crate::transfer::PREFIX) {
@@ -203,7 +327,8 @@ async fn serve(State(state): State<Arc<Service>>, request: Request) -> Response 
     };
     let response = respond(&state, request).await;
     state.log.add(format_args!(
-        "{method} {uri}   {}",
+        "{device}{}   {method} {uri}   {}",
+        peer.ip(),
         response.status().as_u16()
     ));
     response
@@ -220,6 +345,11 @@ async fn respond(state: &Service, request: Request) -> Response {
                 .await
                 .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
         }
+    }
+    if request.uri().path() == crate::library::ICON_PATH
+        && matches!(request.method().as_str(), "GET" | "HEAD")
+    {
+        return crate::library::icon();
     }
     let authenticated = request
         .headers()
@@ -251,6 +381,9 @@ async fn respond(state: &Service, request: Request) -> Response {
         return crate::library::landing(
             state
                 .shares
+                .mounts
+                .lock()
+                .unwrap()
                 .iter()
                 .map(|(name, share)| (name.as_str(), share.kind, share.readonly)),
             table,
@@ -264,10 +397,11 @@ async fn respond(state: &Service, request: Request) -> Response {
         .split('/')
         .next()
         .unwrap_or_default();
-    let Some(share) = state.shares.get(name) else {
+    let mounted = state.shares.mounts.lock().unwrap().get(name).cloned();
+    let Some(share) = mounted else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(source) = checked_path(share, url) else {
+    let Some(source) = checked_path(&share, url) else {
         return StatusCode::FORBIDDEN.into_response();
     };
     let method = request.method().as_str();
@@ -301,7 +435,7 @@ async fn respond(state: &Service, request: Request) -> Response {
                             .is_some_and(|host| host.eq_ignore_ascii_case(authority.as_str()))
                     });
                     same_host
-                        .then(|| checked_path(share, dest.path()))
+                        .then(|| checked_path(&share, dest.path()))
                         .flatten()
                 });
             let Some(path) = path.filter(|path| *path != share.base) else {
@@ -403,21 +537,6 @@ impl Mdns {
         });
         Ok(registration)
     }
-
-    fn rename(&mut self, hostname: &str, port: u16, https: bool) -> Result<()> {
-        let info = Self::info(hostname, port, https)?;
-        let fullname = info.get_fullname().to_owned();
-        if fullname == self.service {
-            return Ok(());
-        }
-        self.daemon.register(info)?;
-        if let Err(error) = self.daemon.unregister(&self.service) {
-            let _ = self.daemon.unregister(&fullname);
-            return Err(error.into());
-        }
-        self.service = fullname;
-        Ok(())
-    }
 }
 
 impl Drop for Mdns {
@@ -430,7 +549,10 @@ impl Drop for Mdns {
 pub struct Server {
     pub addr: SocketAddr,
     handle: Handle<SocketAddr>,
-    mdns: Option<Mdns>,
+    _mdns: Option<Mdns>,
+    shares: Arc<SharedFolders>,
+    share_slots: Vec<Option<String>>,
+    log: Log,
     pub finished: mpsc::Receiver<Result<()>>,
     pub transfers: crate::transfer::Transfers,
     traffic: Traffic,
@@ -474,72 +596,45 @@ impl Server {
                 "Enter a username without a colon and a password"
             )
         );
-        let virtual_root = tempfile::tempdir()?;
-        let mut shares = BTreeMap::new();
-        for folder in &config.folders {
-            let name = folder.name.trim().to_ascii_lowercase();
-            ensure!(
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
-                "{}",
-                lang.text(
-                    "Tên chia sẻ chỉ dùng chữ cái ASCII, số, dấu gạch ngang và gạch dưới",
-                    "Share names can use ASCII letters, digits, hyphens, and underscores"
-                )
-            );
-            ensure!(
-                !shares.contains_key(&name),
-                "{} {name}",
-                lang.text("Tên chia sẻ bị trùng", "Duplicate share name")
-            );
-            let base = fs::canonicalize(&folder.path).with_context(|| {
-                format!(
-                    "{} {}",
-                    lang.text("Không tìm thấy thư mục", "Could not find folder"),
-                    folder.path.display()
-                )
-            })?;
-            ensure!(
-                base.is_dir(),
-                "{}",
-                lang.text(
-                    "Đường dẫn chia sẻ phải là thư mục",
-                    "The share path must be a folder"
-                )
-            );
-            let prefix = format!("/{name}");
-            let mut builder = DavHandler::builder()
-                .filesystem(LocalFs::new(&base, false, false, false))
-                .strip_prefix(&prefix)
-                .hide_symlinks(true)
-                .autoindex(true);
-            if folder.readonly {
-                builder = builder.methods(DavMethodSet::WEBDAV_RO);
-            } else {
-                builder = builder.locksystem(MemLs::new());
-            }
-            fs::create_dir(virtual_root.path().join(&name))?;
-            shares.insert(
-                name,
-                Mounted {
-                    base,
-                    prefix,
-                    dav: builder.build_handler(),
-                    readonly: folder.readonly,
-                    kind: folder.kind,
-                },
-            );
-        }
+        let shares = Arc::new(SharedFolders {
+            root: tempfile::tempdir()?,
+            mounts: Mutex::default(),
+        });
+        let share_slots = config
+            .folders
+            .iter()
+            .map(|folder| match shares.add(folder, lang) {
+                Ok(name) => Some(name),
+                Err(error) => {
+                    log.add(format_args!(
+                        "{} {} ({}): {error:#}",
+                        lang.text("Bỏ qua thư mục chia sẻ", "Skipped shared folder"),
+                        folder.name,
+                        folder.path.display(),
+                    ));
+                    None
+                }
+            })
+            .collect();
         let tls = if config.https {
             let _ = rustls::crypto::ring::default_provider().install_default();
+            let paths = if config.local_pem {
+                Some(
+                    local_tls::paths(config.lan, hostname.as_deref()).context(lang.text(
+                        "Không tạo được chứng chỉ PEM local",
+                        "Could not create a local PEM certificate",
+                    ))?,
+                )
+            } else {
+                None
+            };
+            let (cert, key) = paths
+                .as_ref()
+                .map(|(cert, key)| (cert, key))
+                .unwrap_or((&config.cert_file, &config.key_file));
             Some(
                 runtime
-                    .block_on(RustlsConfig::from_pem_file(
-                        &config.cert_file,
-                        &config.key_file,
-                    ))
+                    .block_on(RustlsConfig::from_pem_file(cert, key))
                     .context(lang.text(
                         "Không tải được chứng chỉ hoặc khóa riêng PEM",
                         "Could not load the PEM certificate or private key",
@@ -568,7 +663,7 @@ impl Server {
                 "Could not register the .local hostname via mDNS",
             ))?;
         let root = DavHandler::builder()
-            .filesystem(LocalFs::new(virtual_root.path(), false, false, false))
+            .filesystem(LocalFs::new(shares.root.path(), false, false, false))
             .autoindex(true)
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
@@ -576,9 +671,8 @@ impl Server {
         let state = Arc::new(Service {
             transfers: transfers.clone(),
             root,
-            shares,
+            shares: shares.clone(),
             log: log.clone(),
-            _virtual_root: virtual_root,
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
         });
         let router = Router::new().fallback(serve).with_state(state);
@@ -593,13 +687,13 @@ impl Server {
                     axum_server::from_tcp_rustls(listener, tls)?
                         .map(|tls| tls.acceptor(acceptor))
                         .handle(server_handle)
-                        .serve(router.into_make_service())
+                        .serve(router.into_make_service_with_connect_info::<SocketAddr>())
                         .await?;
                 } else {
                     axum_server::from_tcp(listener)?
                         .acceptor(acceptor)
                         .handle(server_handle)
-                        .serve(router.into_make_service())
+                        .serve(router.into_make_service_with_connect_info::<SocketAddr>())
                         .await?;
                 }
                 Ok(())
@@ -614,7 +708,10 @@ impl Server {
         Ok(Self {
             addr,
             handle,
-            mdns,
+            _mdns: mdns,
+            shares,
+            share_slots,
+            log,
             finished,
             transfers,
             traffic,
@@ -625,11 +722,30 @@ impl Server {
         self.traffic.totals()
     }
 
-    pub fn rename_host(&mut self, hostname: &str, https: bool, lang: Language) -> Result<()> {
-        self.mdns
-            .as_mut()
-            .context(lang.text("Máy chủ chưa bật LAN", "LAN access is disabled"))?
-            .rename(hostname, self.addr.port(), https)
+    pub fn share_active(&self, index: usize) -> bool {
+        self.share_slots.get(index).is_some_and(Option::is_some)
+    }
+
+    pub fn add_share(&mut self, folder: &Share, lang: Language) -> Result<()> {
+        let name = self.shares.add(folder, lang)?;
+        self.log.add(format_args!(
+            "{} /{name}",
+            lang.text("Đã chia sẻ", "Shared")
+        ));
+        self.share_slots.push(Some(name));
+        Ok(())
+    }
+
+    pub fn remove_share(&mut self, index: usize, lang: Language) -> Result<()> {
+        if let Some(name) = &self.share_slots[index] {
+            self.shares.remove(name)?;
+            self.log.add(format_args!(
+                "{} /{name}",
+                lang.text("Đã bỏ chia sẻ", "Unshared")
+            ));
+        }
+        self.share_slots.remove(index);
+        Ok(())
     }
 
     pub fn stop(&self) {
@@ -644,5 +760,82 @@ pub fn local_ip() -> Option<Ipv4Addr> {
     match socket.local_addr().ok()?.ip() {
         std::net::IpAddr::V4(ip) => Some(ip),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn skips_missing_shares_and_updates_http_routes_while_running() -> Result<()> {
+        let runtime = Runtime::new()?;
+        let fixture = tempfile::tempdir()?;
+        let shared = Share {
+            name: "documents".into(),
+            path: fixture.path().into(),
+            kind: ShareKind::Document,
+            ..Share::default()
+        };
+        let duplicate = Share {
+            name: "later".into(),
+            path: fixture.path().join("missing"),
+            ..shared.clone()
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let config = Config {
+            port: port.to_string(),
+            user: "admin".into(),
+            password: "test".into(),
+            folders: vec![duplicate, shared.clone()],
+            ..Config::default()
+        };
+        let log = Log::default();
+        let mut server = Server::start(&config, &runtime, log.clone(), None)?;
+        let addr = server.addr;
+        let request = move |path: &str| -> Result<String> {
+            let mut stream = std::net::TcpStream::connect(addr)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic YWRtaW46dGVzdA==\r\nUser-Agent: iPhone\r\nX-Device-Name: TestPhone\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut result = String::new();
+            stream.read_to_string(&mut result)?;
+            Ok(result)
+        };
+
+        assert!(!server.share_active(0));
+        assert!(server.share_active(1));
+        assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
+        assert!(request("/documents/")?.contains("Thư viện tài liệu"));
+
+        let later = Share {
+            name: "later".into(),
+            ..shared
+        };
+        server.add_share(&later, Language::English)?;
+        server.remove_share(0, Language::English)?;
+        assert!(request("/later/")?.starts_with("HTTP/1.1 200"));
+        server.remove_share(1, Language::English)?;
+        assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
+        assert!(fixture.path().is_dir());
+
+        let entries = log.entries().join("\n");
+        assert!(entries.contains("Bỏ qua thư mục chia sẻ later"));
+        assert!(entries.contains("iPhone (TestPhone) 127.0.0.1   GET /later/   200"));
+        Ok(())
+    }
+
+    #[test]
+    fn formats_local_clock_and_fractional_utc_offsets() -> Result<()> {
+        let local = chrono::DateTime::parse_from_rfc3339("2026-10-01T21:02:02+07:00")?;
+        assert_eq!(local_timestamp(local), "21:02:02 UTC+7");
+        let local = chrono::DateTime::parse_from_rfc3339("2026-10-01T15:31:12-03:30")?;
+        assert_eq!(local_timestamp(local), "15:31:12 UTC-3:30");
+        Ok(())
     }
 }

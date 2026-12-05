@@ -11,6 +11,25 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const STYLE: &str = include_str!("library.css");
 pub const SCRIPT_PATH: &str = "/.miniwebdav-library.js";
+pub const ICON_PATH: &str = "/favicon.ico";
+const THEME_CONTROLS: &str = r#"<div class="themes" role="group" aria-label="Giao diện">
+<button type="button" data-theme-choice="light" aria-label="Sáng" title="Sáng" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg></button>
+<button type="button" data-theme-choice="dark" aria-label="Tối" title="Tối" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg></button>
+<button type="button" data-theme-choice="system" aria-label="Hệ thống" title="Hệ thống" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/></svg></button>
+</div>"#;
+
+pub fn icon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../assets/tranferit.ico").as_slice(),
+    )
+        .into_response()
+}
+
 const MAX_MATCHES: usize = 200;
 const MAX_SCANNED_ENTRIES: usize = 50_000;
 
@@ -209,7 +228,8 @@ pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Respo
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Tranferit</title>
-<style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head><body><header><a href="/">Tranferit</a><span>Thư viện tài liệu</span></header><main>
+<link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
+<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">Tranferit</a><span>Thư viện tài liệu</span>{THEME_CONTROLS}</header><main>
 <nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
 <div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
 <a href="{table_url}"{table_selected}>Bảng</a></div></section>
@@ -306,7 +326,7 @@ pub fn render(path: &Path, base: &Path, share: &str, options: &Options) -> Respo
     ([
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
         (header::CACHE_CONTROL, "private, no-store"),
     ], html).into_response()
 }
@@ -337,7 +357,8 @@ pub fn landing<'a>(
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tranferit · Thư mục chia sẻ</title>
-<style>{STYLE}</style></head><body><header><a href="/">Tranferit</a></header><main>
+<link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
+<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">Tranferit</a>{THEME_CONTROLS}</header><main>
 <section class="toolbar"><div><h1>Thư mục chia sẻ</h1><p>{total} thư mục</p></div>
 <div class="views" aria-label="Chế độ hiển thị"><a href="/"{grid_current}>Lưới</a>
 <a href="/?view=table"{table_current}>Bảng</a></div></section>"#
@@ -384,7 +405,7 @@ pub fn landing<'a>(
     ([
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
         (header::CACHE_CONTROL, "private, no-store"),
     ], html).into_response()
 }

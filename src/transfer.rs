@@ -37,7 +37,6 @@ pub enum Kind {
     File,
     Folder,
     Note,
-    Clipboard,
 }
 
 impl Kind {
@@ -46,7 +45,6 @@ impl Kind {
             "file" => Some(Self::File),
             "folder" => Some(Self::Folder),
             "note" => Some(Self::Note),
-            "clipboard" => Some(Self::Clipboard),
             _ => None,
         }
     }
@@ -91,26 +89,20 @@ impl Link {
             paired: self.paired,
             kind: self.kind,
             clipboard_revision: self.clipboard_revision,
-            text: match self.kind {
-                Kind::Note => self.note.clone(),
-                Kind::Clipboard => self.clipboard.clone(),
-                _ => None,
-            },
+            text: self.note.clone().filter(|_| self.kind == Kind::Note),
+            clipboard: self.clipboard.clone().filter(|_| self.kind == Kind::Note),
         }
     }
 
-    fn set_text(&mut self, kind: Kind, text: String) -> bool {
-        if self.kind != kind {
+    fn set_text(&mut self, clipboard: bool, text: String) -> bool {
+        if self.kind != Kind::Note {
             return false;
         }
-        match kind {
-            Kind::Note => self.note = Some(text),
-            Kind::Clipboard => {
-                self.clipboard = Some(text);
-                self.clipboard_revision = self.clipboard_revision.wrapping_add(1);
-            }
-            _ => return false,
+        if clipboard {
+            self.clipboard = Some(text.clone());
+            self.clipboard_revision = self.clipboard_revision.wrapping_add(1);
         }
+        self.note = Some(text);
         true
     }
 }
@@ -121,6 +113,8 @@ pub struct Snapshot {
     pub kind: Kind,
     pub text: Option<String>,
     pub clipboard_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -290,10 +284,10 @@ impl Transfers {
         }
     }
 
-    pub fn send_text(&self, ticket: &Ticket, kind: Kind, text: String) -> Result<()> {
+    pub fn send_text(&self, ticket: &Ticket, clipboard: bool, text: String) -> Result<()> {
         ensure!(
-            !text.is_empty() && text.len() <= MAX_TEXT_BYTES,
-            "Văn bản phải dài từ 1 byte đến 256 KB."
+            (!clipboard || !text.is_empty()) && text.len() <= MAX_TEXT_BYTES,
+            "Bảng nhớ tạm trống hoặc văn bản vượt quá 256 KB."
         );
         let mut active = self
             .outgoing
@@ -304,7 +298,7 @@ impl Transfers {
             .filter(|s| s.link.valid(ticket.token()))
             .context(EXPIRED.1)?;
         ensure!(
-            session.link.set_text(kind, text),
+            session.link.set_text(clipboard, text),
             "Đã đổi loại truyền. Hãy chọn lại và thử lại."
         );
         Ok(())
@@ -329,6 +323,7 @@ impl Transfers {
                 session.link.paired = true;
                 let mut snapshot = session.link.snapshot();
                 snapshot.text = None;
+                snapshot.clipboard = None;
                 return Some(PhoneState {
                     snapshot,
                     upload: true,
@@ -408,7 +403,7 @@ impl Transfers {
                 .await
                 .unwrap_or_else(|err| err.into_response()),
             (Method::PUT, "note" | "clipboard") => self
-                .receive_text(req, &token, Kind::parse(&item).unwrap())
+                .receive_text(req, &token, item == "clipboard")
                 .await
                 .unwrap_or_else(|err| err.into_response()),
             (Method::POST, "folder") => self
@@ -472,15 +467,18 @@ impl Transfers {
         &self,
         req: Request,
         token: &str,
-        kind: Kind,
+        clipboard: bool,
     ) -> std::result::Result<Response, UploadError> {
         let text = read_text(req, MAX_TEXT_BYTES).await?;
+        if clipboard && text.is_empty() {
+            return Err(BAD_TEXT);
+        }
         let mut active = self.incoming.lock().map_err(|_| IO_ERROR)?;
         let session = active
             .as_mut()
             .filter(|s| s.link.valid(token))
             .ok_or(EXPIRED)?;
-        if !session.link.set_text(kind, text) {
+        if !session.link.set_text(clipboard, text) {
             return Err((StatusCode::CONFLICT, "Đã đổi loại truyền."));
         }
         Ok(StatusCode::NO_CONTENT.into_response())
@@ -698,9 +696,6 @@ async fn read_text(req: Request, limit: usize) -> std::result::Result<String, Up
         .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "Hết thời gian chờ."))?
         .map_err(|_| BAD_TEXT)?;
     let text = std::str::from_utf8(&data).map_err(|_| BAD_TEXT)?;
-    if text.is_empty() {
-        return Err(BAD_TEXT);
-    }
     Ok(text.to_owned())
 }
 
