@@ -1,14 +1,14 @@
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(embedded_funnel)");
-    println!("cargo:rerun-if-env-changed=TRANFERIT_FUNNEL_HELPER");
-    if let Some(helper) = std::env::var_os("TRANFERIT_FUNNEL_HELPER") {
-        let helper = std::fs::canonicalize(helper).expect("locate the tsnet helper");
+    println!("cargo:rustc-check-cfg=cfg(embedded_cloudflared)");
+    println!("cargo:rerun-if-env-changed=TRANFERIT_CLOUDFLARED_GZIP");
+    if let Some(helper) = std::env::var_os("TRANFERIT_CLOUDFLARED_GZIP") {
+        let helper = std::fs::canonicalize(helper).expect("locate compressed cloudflared");
         println!("cargo:rerun-if-changed={}", helper.display());
         println!(
-            "cargo:rustc-env=TRANFERIT_EMBEDDED_FUNNEL={}",
+            "cargo:rustc-env=TRANFERIT_EMBEDDED_CLOUDFLARED={}",
             helper.display()
         );
-        println!("cargo:rustc-cfg=embedded_funnel");
+        println!("cargo:rustc-cfg=embedded_cloudflared");
     }
 
     println!("cargo:rerun-if-changed=assets/tranferit.ico");

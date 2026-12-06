@@ -53,9 +53,16 @@ Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện t�
 
 Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. HTTP là mặc định. Bật **Mã hóa dữ liệu** để dùng HTTPS với chứng chỉ tự ký cho tên máy chủ và IP hiện tại, thời hạn khoảng 50 năm. Khi tên hoặc IP đổi, khởi động lại máy chủ để dùng chứng chỉ tương ứng. Trình duyệt có thể yêu cầu tin cậy chứng chỉ tự ký.
 
-Trong **Kết nối**, bật **Bật chia sẻ từ xa** để khởi động Tailscale Funnel. Đăng nhập Tailscale lần đầu trong trình duyệt. Trạng thái đăng nhập được lưu tại `%LOCALAPPDATA%\MiniWebDAV\tailscale`. Tailnet cần bật MagicDNS, chứng chỉ HTTPS và cấp quyền Funnel cho thiết bị. Nếu tab **Kết nối** báo đang chờ, mở nút cài đặt tương ứng để phê duyệt thiết bị hoặc cấp quyền. Giữ **Bật chia sẻ từ xa** trong lúc thao tác để Tranferit tự tiếp tục khi quyền cập nhật. Sau khi kết nối, địa chỉ máy chủ hiển thị liên kết HTTPS công khai và IP Tailscale riêng của Tranferit. Người nhận mở liên kết bằng trình duyệt và dùng tên đăng nhập, mật khẩu của máy chủ để xem hoặc tải tệp. Tắt ô chọn hoặc dừng máy chủ để đóng liên kết. [Yêu cầu bật Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+### Chia sẻ qua Cloudflare Tunnel
 
-Tốc độ tải qua URL Funnel chịu giới hạn băng thông của relay Tailscale và tốc độ tải lên của đường truyền máy chủ. Để so sánh phần đường truyền, thử tải cùng tệp bằng địa chỉ IP LAN khi hai thiết bị cùng mạng. [Giới hạn Tailscale Funnel](https://tailscale.com/kb/1223/funnel#limitations)
+Trong **Kết nối**, mở **Cấu hình Cloudflare** và chọn chế độ.
+
+- **Liên kết tạm** tạo URL `trycloudflare.com` mới mỗi lần bật **Bật chia sẻ từ xa**. Chế độ này phù hợp để thử qua 4G/5G. [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+- **Tên miền cố định** cần tài khoản Cloudflare và tên miền đã kết nối với Cloudflare. Tạo một tunnel quản lý trên Cloudflare Zero Trust. Trong tuyến **Published application**, chọn hostname chia sẻ, loại **HTTP** và địa chỉ dịch vụ `127.0.0.1:53318`. Nhập hostname và token của tunnel vào Tranferit, bấm **Lưu**, rồi bật **Bật chia sẻ từ xa**. Trên Windows, token được mã hóa bằng DPAPI của người dùng hiện tại. [Tạo Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/)
+
+Tranferit hiển thị URL công khai cùng giao thức và điểm kết nối của connector nếu Cloudflare cung cấp. Người nhận mở URL trong trình duyệt và đăng nhập bằng tên người dùng, mật khẩu chia sẻ để xem hoặc tải tệp. Link công khai cấp quyền đọc, và phản hồi yêu cầu bộ nhớ đệm bỏ qua dữ liệu riêng tư bằng `private, no-store`. Tắt chia sẻ hoặc dừng máy chủ để đóng tunnel.
+
+Connector dùng chế độ tự động, ưu tiên QUIC và chuyển sang HTTP/2 khi mạng chặn UDP. Tốc độ qua 4G/5G phụ thuộc đường tải lên của máy chủ và tuyến của các nhà mạng. Mã điểm kết nối hiển thị trong Tranferit là điểm mà máy chủ kết nối đến. [Tham số Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/advanced/run-parameters/) · [Mạng Cloudflare](https://www.cloudflare.com/network/)
 
 Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký và sẽ thấy thông báo xác nhận.
 
@@ -78,13 +85,13 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 
 Tệp Windows build chéo nằm tại `target/x86_64-pc-windows-gnu/release/tranferit.exe`.
 
-Để nhúng Tailscale Funnel trong EXE khi build chéo từ Linux, dùng Go 1.27.4 trở lên và build phần trợ giúp trước.
+Để nhúng connector Windows x64, tải `cloudflared-windows-amd64.exe` v2026.12.0 chính thức, kiểm tra mã SHA-256 `d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba`, rồi nén GZIP và truyền đường dẫn khi build. [Bản phát hành cloudflared](https://github.com/cloudflare/cloudflared/releases/tag/2026.12.0)
 
 ```sh
-(cd funnel && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o ../target/TranferitFunnel.exe .)
-TRANFERIT_FUNNEL_HELPER="$PWD/target/TranferitFunnel.exe" cargo build --release --locked --target x86_64-pc-windows-gnu
+gzip -n -9 -c cloudflared-windows-amd64.exe > cloudflared-windows-amd64.exe.gz
+TRANFERIT_CLOUDFLARED_GZIP="$PWD/cloudflared-windows-amd64.exe.gz" cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
-Khi build trực tiếp trên Windows, dùng `go build` trong thư mục `funnel` để tạo `TranferitFunnel.exe` rồi đặt biến môi trường `TRANFERIT_FUNNEL_HELPER` thành đường dẫn tới tệp khi chạy Cargo. Có thể đặt helper đã build cạnh EXE nếu muốn phát triển mà không nhúng trong mỗi lần build. [Giấy phép của Tailscale và các thành phần Go](funnel/NOTICE.txt)
+Khi phát triển, có thể đặt `cloudflared.exe` cạnh Tranferit hoặc trong PATH. [Giấy phép Apache 2.0 của cloudflared](third-party/cloudflared-LICENSE.txt)
 
 Trên Linux có X11 và OpenGL, dùng `cargo run --locked` để mở giao diện. Có thể chạy trực tiếp máy chủ từ cấu hình JSON bằng `cargo run --locked -- --serve /path/to/config.json`.

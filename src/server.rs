@@ -18,7 +18,7 @@ use dav_server::{DavHandler, DavMethodSet, davpath::DavPath, localfs::LocalFs, m
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -318,6 +318,44 @@ async fn serve(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
+    logged_response(&state, peer.ip(), request).await
+}
+
+async fn serve_cloudflare(
+    State(state): State<Arc<Service>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy();
+    let mut response =
+        if path.starts_with(crate::transfer::PREFIX) || path == crate::transfer::SCRIPT {
+            StatusCode::NOT_FOUND.into_response()
+        } else if !matches!(
+            request.method().as_str(),
+            "GET" | "HEAD" | "OPTIONS" | "PROPFIND"
+        ) {
+            (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, "GET, HEAD, OPTIONS, PROPFIND")],
+            )
+                .into_response()
+        } else {
+            let client = request
+                .headers()
+                .get("cf-connecting-ip")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<IpAddr>().ok())
+                .unwrap_or_else(|| peer.ip());
+            logged_response(&state, client, request).await
+        };
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+async fn logged_response(state: &Service, peer: IpAddr, request: Request) -> Response {
     let device = client_device(request.headers());
     let method = request.method().clone();
     let path = request.uri().path();
@@ -326,10 +364,10 @@ async fn serve(
     } else {
         path.to_owned()
     };
-    let response = respond(&state, request).await;
+    let response = respond(state, request).await;
     state.log.add(format_args!(
         "{device}{}   {method} {uri}   {}",
-        peer.ip(),
+        peer,
         response.status().as_u16()
     ));
     response
@@ -554,7 +592,7 @@ pub struct Server {
     shares: Arc<SharedFolders>,
     share_slots: Vec<Option<String>>,
     log: Log,
-    pub backend_certificate: Option<PathBuf>,
+    service: Arc<Service>,
     pub finished: mpsc::Receiver<Result<()>>,
     pub transfers: crate::transfer::Transfers,
     traffic: Traffic,
@@ -618,7 +656,7 @@ impl Server {
                 }
             })
             .collect();
-        let (tls, backend_certificate) = if config.https {
+        let tls = if config.https {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let (cert, key) =
                 local_tls::paths(config.lan, hostname.as_deref()).context(lang.text(
@@ -631,9 +669,9 @@ impl Server {
                     "Không tải được chứng chỉ mã hóa cục bộ",
                     "Could not load the local encryption certificate",
                 ))?;
-            (Some(tls), Some(cert))
+            Some(tls)
         } else {
-            (None, None)
+            None
         };
         let ip = if config.lan {
             Ipv4Addr::UNSPECIFIED
@@ -667,7 +705,7 @@ impl Server {
             log: log.clone(),
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
         });
-        let router = Router::new().fallback(serve).with_state(state);
+        let router = Router::new().fallback(serve).with_state(state.clone());
         let handle = Handle::new();
         let server_handle = handle.clone();
         let traffic = Traffic::default();
@@ -704,11 +742,39 @@ impl Server {
             shares,
             share_slots,
             log,
-            backend_certificate,
+            service: state,
             finished,
             transfers,
             traffic,
         })
+    }
+
+    pub fn cloudflare_origin(&self, runtime: &Runtime, port: u16) -> Result<CloudflareOrigin> {
+        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let addr = socket.local_addr()?;
+        socket.set_nonblocking(true)?;
+        let router = Router::new()
+            .fallback(serve_cloudflare)
+            .with_state(self.service.clone());
+        let handle = Handle::new();
+        let server_handle = handle.clone();
+        let acceptor = self.traffic.clone();
+        let log = self.log.clone();
+        let server = {
+            let _entered = runtime.enter();
+            axum_server::from_tcp(socket)?
+        };
+        runtime.spawn(async move {
+            if let Err(error) = server
+                .acceptor(acceptor)
+                .handle(server_handle)
+                .serve(router.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+            {
+                log.add(format_args!("Cloudflare Tunnel · {error}"));
+            }
+        });
+        Ok(CloudflareOrigin { addr, handle })
     }
 
     pub fn traffic_totals(&self) -> TrafficTotals {
@@ -744,6 +810,17 @@ impl Server {
     pub fn stop(&self) {
         self.transfers.revoke();
         self.handle.graceful_shutdown(Some(Duration::from_secs(2)));
+    }
+}
+
+pub struct CloudflareOrigin {
+    pub addr: SocketAddr,
+    handle: Handle<SocketAddr>,
+}
+
+impl Drop for CloudflareOrigin {
+    fn drop(&mut self) {
+        self.handle.shutdown();
     }
 }
 
@@ -821,6 +898,75 @@ mod tests {
         assert!(entries.contains("Bỏ qua thư mục chia sẻ later"));
         assert!(entries.contains("iPhone (TestPhone) 127.0.0.1   GET /later/   200"));
         Ok(())
+    }
+
+    #[test]
+    fn cloudflare_origin_preserves_authentication_ranges_and_public_read_only_access() -> Result<()>
+    {
+        let runtime = Runtime::new()?;
+        let files = tempfile::tempdir()?;
+        fs::write(files.path().join("audio.bin"), b"123456789")?;
+        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = socket.local_addr()?.port().to_string();
+        drop(socket);
+        let config = Config {
+            port,
+            user: "guest".into(),
+            password: "test".into(),
+            folders: vec![Share {
+                name: "media".into(),
+                path: files.path().into(),
+                readonly: false,
+                ..Share::default()
+            }],
+            ..Config::default()
+        };
+        let server = Server::start(&config, &runtime, Log::default(), None)?;
+        let origin = server.cloudflare_origin(&runtime, 0)?;
+        assert!(origin.addr.ip().is_loopback());
+        runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(3))
+                .build()?;
+            let url = format!("http://{}/media/audio.bin", origin.addr);
+            assert_eq!(client.get(&url).send().await?.status(), 401);
+            let response = client
+                .get(&url)
+                .basic_auth("guest", Some("test"))
+                .header(header::RANGE, "bytes=2-5")
+                .send()
+                .await?;
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-5/9");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            assert_eq!(response.bytes().await?.as_ref(), b"3456");
+            assert_eq!(
+                client
+                    .put(&url)
+                    .basic_auth("guest", Some("test"))
+                    .body("bad")
+                    .send()
+                    .await?
+                    .status(),
+                405
+            );
+            for path in ["/.transfer/token", "/%2etransfer/token", "/.transfer.js"] {
+                assert_eq!(
+                    client
+                        .get(format!("http://{}{path}", origin.addr))
+                        .send()
+                        .await?
+                        .status(),
+                    404
+                );
+            }
+            assert_eq!(fs::read(files.path().join("audio.bin"))?, b"123456789");
+            Ok(())
+        })
     }
 
     #[test]

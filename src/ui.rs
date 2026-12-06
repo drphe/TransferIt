@@ -2,8 +2,8 @@ mod local_transfer;
 mod style;
 
 use crate::{
-    config::{Config, Language, Share, ShareKind, Theme},
-    funnel::{Event as FunnelEvent, Funnel, Setup as FunnelSetup, trusted_tailscale_url},
+    cloudflare::{self, Connection as TunnelConnection, Event as TunnelEvent, Tunnel},
+    config::{Config, Language, Share, ShareKind, Theme, TunnelMode},
     server::{self, Log, Server, TrafficTotals},
     transfer::{
         Kind,
@@ -258,21 +258,11 @@ fn format_rate(rate: f64) -> String {
 }
 
 #[derive(Default)]
-enum FunnelStatus {
+enum TunnelStatus {
     #[default]
     Off,
-    Starting,
-    Login(String),
-    Setup {
-        code: FunnelSetup,
-        detail: String,
-        link: String,
-    },
-    Publishing,
-    Ready {
-        url: String,
-        ip: String,
-    },
+    Starting(Option<String>),
+    Ready(TunnelConnection),
     Failed(String),
 }
 
@@ -282,8 +272,10 @@ struct App {
     local_name_edit: String,
     log: Log,
     server: Option<Server>,
-    funnel: Option<Funnel>,
-    funnel_status: FunnelStatus,
+    tunnel: Option<Tunnel>,
+    tunnel_status: TunnelStatus,
+    cloudflare_dialog: bool,
+    cloudflare_token_edit: String,
     local_send: Option<LocalSend>,
     local_attempted: bool,
     local_destination: bool,
@@ -346,8 +338,10 @@ impl App {
             received_files,
             log: Log::default(),
             server: None,
-            funnel: None,
-            funnel_status: FunnelStatus::Off,
+            tunnel: None,
+            tunnel_status: TunnelStatus::Off,
+            cloudflare_dialog: false,
+            cloudflare_token_edit: String::new(),
             local_send: None,
             local_attempted: false,
             local_destination: false,
@@ -431,8 +425,8 @@ impl App {
                     .count();
                 self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
-                if self.config.remote_sharing {
-                    self.start_funnel();
+                if self.config.cloudflare_sharing {
+                    self.start_cloudflare();
                 }
                 if self.save() && skipped > 0 {
                     let lang = self.config.language;
@@ -458,8 +452,8 @@ impl App {
         if self.after_stop.is_some() {
             return;
         }
-        self.funnel = None;
-        self.funnel_status = FunnelStatus::Off;
+        self.tunnel = None;
+        self.tunnel_status = TunnelStatus::Off;
         if let Some(server) = &self.server {
             server.stop();
             self.after_stop = Some(after_stop);
@@ -486,8 +480,8 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             });
         if let Some(outcome) = outcome {
-            self.funnel = None;
-            self.funnel_status = FunnelStatus::Off;
+            self.tunnel = None;
+            self.tunnel_status = TunnelStatus::Off;
             self.server = None;
             self.speed = SpeedMeter::default();
             let restart = self.after_stop.take() == Some(AfterStop::Restart);
@@ -725,60 +719,55 @@ impl App {
         }
     }
 
-    fn start_funnel(&mut self) {
+    fn start_cloudflare(&mut self) {
         let Some(server) = &self.server else {
             return;
         };
-        match Funnel::launch(server, &self.config.local_name) {
-            Ok(funnel) => {
-                self.funnel = Some(funnel);
-                self.funnel_status = FunnelStatus::Starting;
+        match Tunnel::launch(server, &self.runtime, &self.config) {
+            Ok(tunnel) => {
+                self.tunnel = Some(tunnel);
+                self.tunnel_status = TunnelStatus::Starting(None);
             }
-            Err(error) => self.funnel_status = FunnelStatus::Failed(format!("{error:#}")),
+            Err(error) => {
+                self.log.add(format_args!("Cloudflare Tunnel · {error:#}"));
+                self.tunnel_status = TunnelStatus::Failed(format!("{error:#}"));
+            }
         }
     }
 
-    fn poll_funnel(&mut self) {
+    fn poll_cloudflare(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        let Some(funnel) = &self.funnel else {
+        let Some(tunnel) = &self.tunnel else {
             return;
         };
+        let mut last_issue = None;
         loop {
-            match funnel.next() {
-                Ok(FunnelEvent::Login { value }) => {
-                    if trusted_tailscale_url(&value) {
-                        let _ = webbrowser::open(&value);
-                        self.funnel_status = FunnelStatus::Login(value);
+            match tunnel.next() {
+                Ok(TunnelEvent::State(Some(connection))) => {
+                    self.tunnel_status = TunnelStatus::Ready(connection);
+                }
+                Ok(TunnelEvent::State(None)) => self.tunnel_status = TunnelStatus::Starting(None),
+                Ok(TunnelEvent::Issue(message)) => {
+                    self.log.add(format_args!("Cloudflare Tunnel · {message}"));
+                    if let TunnelStatus::Starting(issue) = &mut self.tunnel_status {
+                        *issue = Some(message.clone());
                     }
-                }
-                Ok(FunnelEvent::Setup { code, value, link }) => {
-                    self.funnel_status = FunnelStatus::Setup {
-                        code,
-                        detail: value,
-                        link,
-                    };
-                }
-                Ok(FunnelEvent::Starting) => {
-                    self.funnel_status = FunnelStatus::Publishing;
-                }
-                Ok(FunnelEvent::Ready { value, ip }) => {
-                    self.funnel_status = FunnelStatus::Ready { url: value, ip };
-                }
-                Ok(FunnelEvent::Error { value }) => {
-                    self.log.add(format_args!("Tailscale Funnel · {value}"));
-                    self.funnel_status = FunnelStatus::Failed(value);
+                    last_issue = Some(message);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    if !matches!(self.funnel_status, FunnelStatus::Failed(_)) {
-                        self.funnel_status = FunnelStatus::Failed(
-                            self.config
-                                .language
-                                .text("Tailscale đã ngắt kết nối.", "Tailscale disconnected.")
-                                .into(),
-                        );
+                    let lang = self.config.language;
+                    if let TunnelStatus::Starting(issue) = &mut self.tunnel_status {
+                        last_issue = last_issue.or_else(|| issue.take());
                     }
-                    self.funnel = None;
+                    self.tunnel_status = TunnelStatus::Failed(last_issue.unwrap_or_else(|| {
+                        lang.text(
+                            "Cloudflare Tunnel đã ngắt kết nối.",
+                            "Cloudflare Tunnel disconnected.",
+                        )
+                        .into()
+                    }));
+                    self.tunnel = None;
                     break;
                 }
             }
@@ -787,62 +776,148 @@ impl App {
 
     fn set_remote_sharing(&mut self) {
         self.dirty = true;
-        if !self.config.remote_sharing {
-            self.funnel = None;
-            self.funnel_status = FunnelStatus::Off;
+        if !self.config.cloudflare_sharing {
+            self.tunnel = None;
+            self.tunnel_status = TunnelStatus::Off;
             self.save();
         } else if self.server.is_some() {
-            self.start_funnel();
+            self.start_cloudflare();
             self.save();
         } else {
             self.start_server();
         }
     }
 
-    fn funnel_setup(ui: &mut Ui, lang: Language, code: &FunnelSetup, detail: &str, link: &str) {
-        let (message, action, fallback) = match code {
-            FunnelSetup::Device => (
-                lang.text("Đã đăng nhập. Thiết bị Tranferit đang chờ quản trị viên phê duyệt.", "Signed in. The Tranferit device is waiting for administrator approval."),
-                lang.text("Quản lý thiết bị", "Manage devices"),
-                "https://login.tailscale.com/admin/machines",
-            ),
-            FunnelSetup::Https => (
-                lang.text("Đã đăng nhập. Tailnet cần bật chứng chỉ HTTPS để dùng Funnel.", "Signed in. Enable HTTPS certificates on the tailnet to use Funnel."),
-                lang.text("Bật HTTPS cho Funnel", "Enable HTTPS for Funnel"),
-                "https://login.tailscale.com/admin/dns",
-            ),
-            FunnelSetup::Policy => (
-                lang.text("Đã đăng nhập. Thiết bị Tranferit đang chờ quyền Funnel.", "Signed in. The Tranferit device is waiting for Funnel access."),
-                lang.text("Cấp quyền Funnel", "Enable Funnel access"),
-                "https://login.tailscale.com/admin/acls",
-            ),
-            FunnelSetup::Domain => (
-                lang.text("Đã đăng nhập. Đang chờ tên miền HTTPS từ Tailscale. Kiểm tra MagicDNS và chứng chỉ HTTPS.", "Signed in. Waiting for an HTTPS domain from Tailscale. Check MagicDNS and HTTPS certificates."),
-                lang.text("Mở cài đặt DNS", "Open DNS settings"),
-                "https://login.tailscale.com/admin/dns",
-            ),
-            FunnelSetup::Port => (
-                lang.text("Đã đăng nhập. Chính sách Funnel cần cho phép cổng 443, 8443 hoặc 10000.", "Signed in. Funnel policy must allow port 443, 8443, or 10000."),
-                lang.text("Mở chính sách truy cập", "Open access policy"),
-                "https://login.tailscale.com/admin/acls",
-            ),
-        };
-        ui.label(message);
-        if !detail.trim().is_empty() {
-            ui.label(
-                RichText::new(detail.trim())
-                    .size(12.0)
-                    .color(Palette::get(ui).muted),
-            );
+    fn cloudflare_settings(&mut self, ctx: &Context) {
+        if !self.cloudflare_dialog {
+            return;
         }
-        if button(ui, Icon::ExternalLink, action, ButtonStyle::Secondary).clicked() {
-            let address = if trusted_tailscale_url(link) {
-                link
-            } else {
-                fallback
-            };
-            let _ = webbrowser::open(address);
-        }
+        let lang = self.config.language;
+        let mut open = true;
+        egui::Window::new("Cloudflare Tunnel")
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .default_width(472.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(self.tunnel.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        self.dirty |= ui
+                            .selectable_value(
+                                &mut self.config.tunnel_mode,
+                                TunnelMode::Quick,
+                                lang.text("Liên kết tạm", "Temporary link"),
+                            )
+                            .pointer()
+                            .changed();
+                        self.dirty |= ui
+                            .selectable_value(
+                                &mut self.config.tunnel_mode,
+                                TunnelMode::Named,
+                                lang.text("Tên miền cố định", "Fixed hostname"),
+                            )
+                            .pointer()
+                            .changed();
+                    });
+                    if self.config.tunnel_mode == TunnelMode::Named {
+                        ui.label(lang.text("Tên miền công khai", "Public hostname"));
+                        self.dirty |= ui
+                            .add(
+                                input_line(&mut self.config.tunnel_hostname, 270.0)
+                                    .hint_text("share.example.com"),
+                            )
+                            .changed();
+                        ui.label(lang.text("Token của tunnel", "Tunnel token"));
+                        control_row(ui, |ui| {
+                            let hint = if cloudflare::has_token() {
+                                lang.text("Đã lưu token", "Token saved")
+                            } else {
+                                lang.text("Dán token từ Cloudflare", "Paste the Cloudflare token")
+                            };
+                            ui.add(
+                                input_line(&mut self.cloudflare_token_edit, 270.0)
+                                    .hint_text(hint)
+                                    .password(true)
+                                    .char_limit(2048),
+                            );
+                            if button(
+                                ui,
+                                Icon::Save,
+                                lang.text("Lưu token", "Save token"),
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                match cloudflare::save_token(&self.cloudflare_token_edit) {
+                                    Ok(()) => {
+                                        self.cloudflare_token_edit.clear();
+                                        self.save();
+                                    }
+                                    Err(error) => self.report(error.context(lang.text(
+                                        "Không lưu được token Cloudflare",
+                                        "Could not save the Cloudflare token",
+                                    ))),
+                                }
+                            }
+                        });
+                        control_row(ui, |ui| {
+                            ui.label(RichText::new(cloudflare::ORIGIN_URL).monospace());
+                            if button(
+                                ui,
+                                Icon::Copy,
+                                lang.text("Sao chép địa chỉ gốc", "Copy origin URL"),
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                self.copy_address(
+                                    cloudflare::ORIGIN_URL.into(),
+                                    lang.text("Đã sao chép URL.", "URL copied."),
+                                );
+                            }
+                        });
+                        if button(
+                            ui,
+                            Icon::ExternalLink,
+                            lang.text("Mở Cloudflare Zero Trust", "Open Cloudflare Zero Trust"),
+                            ButtonStyle::Secondary,
+                        )
+                        .clicked()
+                        {
+                            let _ = webbrowser::open(cloudflare::DASHBOARD);
+                        }
+                    } else {
+                        ui.label(lang.text(
+                            "Cloudflare cấp liên kết thử nghiệm mới mỗi lần bật.",
+                            "Cloudflare assigns a new trial URL each time you start sharing.",
+                        ));
+                    }
+                });
+                if button(
+                    ui,
+                    Icon::Save,
+                    lang.text("Lưu", "Save"),
+                    ButtonStyle::Primary,
+                )
+                .clicked()
+                {
+                    if !self.cloudflare_token_edit.trim().is_empty()
+                        && self.config.tunnel_mode == TunnelMode::Named
+                    {
+                        match cloudflare::save_token(&self.cloudflare_token_edit) {
+                            Ok(()) => self.cloudflare_token_edit.clear(),
+                            Err(error) => {
+                                self.report(error);
+                                return;
+                            }
+                        }
+                    }
+                    self.save();
+                    self.cloudflare_dialog = false;
+                }
+            });
+        self.cloudflare_dialog &= open;
     }
 
     fn address_row(&mut self, ui: &mut Ui, address: &str, label: &str) {
@@ -888,8 +963,8 @@ impl App {
         let ip = self.config.lan.then(server::local_ip).flatten();
         let host = self.config.hostname().ok().flatten();
         let endpoint = self.server_endpoint(host.as_deref(), ip);
-        let public = match &self.funnel_status {
-            FunnelStatus::Ready { url, ip } => Some((url.clone(), ip.clone())),
+        let public = match &self.tunnel_status {
+            TunnelStatus::Ready(connection) => Some(connection.clone()),
             _ => None,
         };
         card(ui, |ui| {
@@ -899,11 +974,21 @@ impl App {
                 lang.text("Địa chỉ máy chủ", "Server address"),
                 17.0,
             );
-            if let Some((url, tailscale_ip)) = &public {
-                self.address_row(ui, url, lang.text("Sao chép URL", "Copy URL"));
-                if tailscale_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+            if let Some(connection) = &public {
+                self.address_row(ui, &connection.url, lang.text("Sao chép URL", "Copy URL"));
+                let transport = [
+                    connection.protocol.to_ascii_uppercase(),
+                    connection.location.to_ascii_uppercase(),
+                ];
+                let details = transport
+                    .iter()
+                    .filter(|value| !value.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                if !details.is_empty() {
                     ui.label(
-                        RichText::new(format!("Tailscale IP  {tailscale_ip}")).color(palette.muted),
+                        RichText::new(format!("Cloudflare · {}", details.join(" · ")))
+                            .color(palette.muted),
                     );
                 }
                 ui.separator();
@@ -917,46 +1002,31 @@ impl App {
                     lang.text("Sao chép IP", "Copy IP"),
                 );
             }
-            match &self.funnel_status {
-                FunnelStatus::Starting => {
-                    ui.label(lang.text("Đang kết nối Tailscale…", "Connecting to Tailscale…"));
-                }
-                FunnelStatus::Login(url) => {
-                    if button(
-                        ui,
-                        Icon::ExternalLink,
-                        lang.text("Đăng nhập Tailscale", "Sign in to Tailscale"),
-                        ButtonStyle::Secondary,
-                    )
-                    .clicked()
-                    {
-                        let _ = webbrowser::open(url);
+            match &self.tunnel_status {
+                TunnelStatus::Starting(issue) => {
+                    ui.label(lang.text(
+                        "Đang kết nối Cloudflare Tunnel…",
+                        "Connecting to Cloudflare Tunnel…",
+                    ));
+                    if let Some(message) = issue {
+                        ui.label(RichText::new(message).size(12.0).color(palette.muted));
                     }
                 }
-                FunnelStatus::Setup { code, detail, link } => {
-                    Self::funnel_setup(ui, lang, code, detail, link);
-                }
-                FunnelStatus::Publishing => {
-                    ui.label(lang.text(
-                        "Đã đăng nhập. Đang mở liên kết Funnel…",
-                        "Signed in. Opening the Funnel link…",
-                    ));
-                }
-                FunnelStatus::Failed(error) => {
+                TunnelStatus::Failed(error) => {
                     ui.label(RichText::new(error).color(palette.error));
                     if button(
                         ui,
                         Icon::Link,
-                        lang.text("Thử lại Tailscale", "Retry Tailscale"),
+                        lang.text("Thử lại Cloudflare", "Retry Cloudflare"),
                         ButtonStyle::Secondary,
                     )
                     .clicked()
                     {
-                        self.funnel = None;
-                        self.start_funnel();
+                        self.tunnel = None;
+                        self.start_cloudflare();
                     }
                 }
-                FunnelStatus::Off if !self.config.remote_sharing => {
+                TunnelStatus::Off if !self.config.cloudflare_sharing => {
                     let access = if host.is_some() {
                         lang.text(
                             "Tên .local hoạt động trong mạng LAN có hỗ trợ mDNS.",
@@ -1038,7 +1108,7 @@ impl App {
             .add_enabled(
                 self.after_stop.is_none(),
                 egui::Checkbox::new(
-                    &mut self.config.remote_sharing,
+                    &mut self.config.cloudflare_sharing,
                     lang.text("Bật chia sẻ từ xa", "Enable remote sharing"),
                 ),
             )
@@ -1046,6 +1116,16 @@ impl App {
             .changed()
         {
             self.set_remote_sharing();
+        }
+        if button(
+            ui,
+            Icon::Settings,
+            lang.text("Cấu hình Cloudflare", "Cloudflare settings"),
+            ButtonStyle::Secondary,
+        )
+        .clicked()
+        {
+            self.cloudflare_dialog = true;
         }
     }
 
@@ -1703,8 +1783,14 @@ impl App {
                 17.0,
             ));
             for change in [
-                lang.text("Mở địa chỉ IP máy chủ trực tiếp từ tab Kết nối.", "Open the server IP address directly from Connection."),
-                lang.text("Tối ưu đọc tệp chia sẻ và dùng HTTP/2 cho các kết nối Funnel hỗ trợ.", "Improved shared file streaming and added HTTP/2 for compatible Funnel connections."),
+                lang.text(
+                    "Chia sẻ từ xa qua Cloudflare Tunnel với liên kết tạm hoặc tên miền cố định.",
+                    "Cloudflare Tunnel remote sharing with a temporary link or a fixed hostname.",
+                ),
+                lang.text(
+                    "Ưu tiên QUIC và chuyển sang HTTP/2 khi mạng chặn UDP.",
+                    "Use QUIC when available and fall back to HTTP/2 if UDP is blocked.",
+                ),
             ] {
                 ui.label(format!("• {change}"));
             }
@@ -2229,7 +2315,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.poll_server();
-        self.poll_funnel();
+        self.poll_cloudflare();
         self.poll_local_outgoing();
         #[cfg(windows)]
         self.sync_tray();
@@ -2242,6 +2328,7 @@ impl eframe::App for App {
                 Duration::from_millis(350)
             });
         }
+        self.cloudflare_settings(ctx);
         let palette = Palette::for_context(ctx);
         self.sidebar(ctx, palette);
         if let Some((ok, message)) = &self.notice {

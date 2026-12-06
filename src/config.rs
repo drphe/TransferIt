@@ -14,11 +14,21 @@ pub struct Config {
     #[serde(default)]
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
-    pub remote_sharing: bool,
+    pub cloudflare_sharing: bool,
+    pub tunnel_mode: TunnelMode,
+    pub tunnel_hostname: String,
     pub user: String,
     pub password: String,
     pub transfer_dir: PathBuf,
     pub folders: Vec<Share>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelMode {
+    #[default]
+    Quick,
+    Named,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -88,7 +98,9 @@ impl Default for Config {
             language: Language::default(),
             start_server_on_launch: Some(false),
             https: false,
-            remote_sharing: false,
+            cloudflare_sharing: false,
+            tunnel_mode: TunnelMode::Quick,
+            tunnel_hostname: String::new(),
             user: "admin".into(),
             password: String::new(),
             transfer_dir: PathBuf::new(),
@@ -181,6 +193,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_remote_sharing_setting_does_not_publish_a_cloudflare_tunnel() -> Result<()> {
+        let legacy: Config = serde_json::from_str(r#"{"remote_sharing":true}"#)?;
+        assert!(!legacy.cloudflare_sharing);
+        assert!(legacy.tunnel_mode == TunnelMode::Quick);
+        Ok(())
+    }
 
     #[test]
     fn language_defaults_to_vietnamese_and_persists_english() -> Result<()> {

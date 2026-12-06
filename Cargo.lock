@@ -3901,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "tranferit"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3913,6 +3913,7 @@ dependencies = [
  "dunce",
  "eframe",
  "embed-resource",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
