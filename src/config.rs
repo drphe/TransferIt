@@ -24,6 +24,7 @@ pub struct Config {
     pub cloudflare_sharing: bool,
     pub cloudflare_max_devices: u16,
     pub cloudflare_protocol: CloudflareProtocol,
+    pub cloudflare_ipv4_only: bool,
     pub tunnel_mode: TunnelMode,
     pub tunnel_hostname: String,
     pub user: String,
@@ -131,6 +132,7 @@ impl Default for Config {
             cloudflare_sharing: false,
             cloudflare_max_devices: 10,
             cloudflare_protocol: CloudflareProtocol::default(),
+            cloudflare_ipv4_only: true,
             tunnel_mode: TunnelMode::Quick,
             tunnel_hostname: String::new(),
             user: "admin".into(),
@@ -200,6 +202,14 @@ fn migrate_data_dir(base: &Path) -> Result<PathBuf> {
 }
 
 impl Config {
+    pub fn cloudflare_edge_ip_version(&self) -> &'static str {
+        if self.cloudflare_ipv4_only {
+            "4"
+        } else {
+            "auto"
+        }
+    }
+
     pub fn cloudflare_device_limit(&self) -> u16 {
         self.cloudflare_max_devices.clamp(1, MAX_CLOUDFLARE_DEVICES)
     }
@@ -281,8 +291,11 @@ mod tests {
         assert!(!legacy.cloudflare_sharing);
         assert!(legacy.tunnel_mode == TunnelMode::Quick);
         assert_eq!(legacy.cloudflare_protocol.argument(), "http2");
-        let automatic: Config = serde_json::from_str(r#"{"cloudflare_protocol":"auto"}"#)?;
+        assert_eq!(legacy.cloudflare_edge_ip_version(), "4");
+        let automatic: Config =
+            serde_json::from_str(r#"{"cloudflare_protocol":"auto","cloudflare_ipv4_only":false}"#)?;
         assert_eq!(automatic.cloudflare_protocol.argument(), "auto");
+        assert_eq!(automatic.cloudflare_edge_ip_version(), "auto");
         Ok(())
     }
 

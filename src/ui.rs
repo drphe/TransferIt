@@ -290,6 +290,7 @@ struct App {
     cloudflare_token_edit: String,
     cloudflare_devices_edit: u16,
     cloudflare_protocol_edit: CloudflareProtocol,
+    cloudflare_ipv4_only_edit: bool,
     local_send: Option<LocalSend>,
     local_attempted: bool,
     local_destination: bool,
@@ -345,6 +346,7 @@ impl App {
         let local_name_edit = config.local_name.clone();
         let cloudflare_devices_edit = config.cloudflare_device_limit();
         let cloudflare_protocol_edit = config.cloudflare_protocol;
+        let cloudflare_ipv4_only_edit = config.cloudflare_ipv4_only;
         #[cfg(windows)]
         let (received_sender, received_files) = mpsc::channel();
         Self {
@@ -365,6 +367,7 @@ impl App {
             cloudflare_token_edit: String::new(),
             cloudflare_devices_edit,
             cloudflare_protocol_edit,
+            cloudflare_ipv4_only_edit,
             local_send: None,
             local_attempted: false,
             local_destination: false,
@@ -954,12 +957,21 @@ impl App {
                             .pointer();
                         });
                 });
+                ui.checkbox(
+                    &mut self.cloudflare_ipv4_only_edit,
+                    lang.text(
+                        "Chỉ dùng IPv4 để kết nối Cloudflare",
+                        "Use only IPv4 to reach Cloudflare",
+                    ),
+                )
+                .pointer();
                 if self.tunnel.is_some()
-                    && self.cloudflare_protocol_edit != self.config.cloudflare_protocol
+                    && (self.cloudflare_protocol_edit != self.config.cloudflare_protocol
+                        || self.cloudflare_ipv4_only_edit != self.config.cloudflare_ipv4_only)
                 {
                     ui.label(lang.text(
-                        "Tắt rồi bật lại chia sẻ từ xa để đổi giao thức.",
-                        "Turn remote sharing off and on to change the protocol.",
+                        "Tắt rồi bật lại chia sẻ từ xa để áp dụng cấu hình kết nối.",
+                        "Turn remote sharing off and on to apply the connection settings.",
                     ));
                 }
                 control_row(ui, |ui| {
@@ -1002,8 +1014,10 @@ impl App {
                     }
                     let previous = self.config.cloudflare_max_devices;
                     let previous_protocol = self.config.cloudflare_protocol;
+                    let previous_ipv4_only = self.config.cloudflare_ipv4_only;
                     self.config.cloudflare_max_devices = self.cloudflare_devices_edit;
                     self.config.cloudflare_protocol = self.cloudflare_protocol_edit;
+                    self.config.cloudflare_ipv4_only = self.cloudflare_ipv4_only_edit;
                     if self.save() {
                         if let Some(tunnel) = &self.tunnel {
                             tunnel.set_device_limit(self.config.cloudflare_device_limit());
@@ -1012,6 +1026,7 @@ impl App {
                     } else {
                         self.config.cloudflare_max_devices = previous;
                         self.config.cloudflare_protocol = previous_protocol;
+                        self.config.cloudflare_ipv4_only = previous_ipv4_only;
                     }
                 }
             });
@@ -1225,6 +1240,7 @@ impl App {
         {
             self.cloudflare_devices_edit = self.config.cloudflare_device_limit();
             self.cloudflare_protocol_edit = self.config.cloudflare_protocol;
+            self.cloudflare_ipv4_only_edit = self.config.cloudflare_ipv4_only;
             self.cloudflare_dialog = true;
         }
     }
@@ -1903,8 +1919,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Ưu tiên HTTP/2 cho Cloudflare, giữ nguyên dữ liệu khi phát theo đoạn và ghi nhật ký khi chạm giới hạn kết nối.",
-                "Prefer HTTP/2 for Cloudflare, preserve bytes during ranged playback, and log when connection limits are reached.",
+                "Mặc định dùng IPv4 để kết nối Cloudflare trên các mạng có tuyến IPv6 không hoạt động.",
+                "Use IPv4 by default to reach Cloudflare on networks where IPv6 routing fails.",
             ));
         });
     }

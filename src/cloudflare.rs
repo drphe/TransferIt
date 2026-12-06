@@ -85,6 +85,8 @@ impl Tunnel {
                 "info",
                 "--protocol",
                 config.cloudflare_protocol.argument(),
+                "--edge-ip-version",
+                config.cloudflare_edge_ip_version(),
                 "--metrics",
                 "127.0.0.1:0",
             ])
@@ -93,7 +95,8 @@ impl Tunnel {
             .stderr(Stdio::piped())
             .env_remove("TUNNEL_TOKEN")
             .env_remove("TUNNEL_TOKEN_FILE")
-            .env_remove("TUNNEL_URL");
+            .env_remove("TUNNEL_URL")
+            .env_remove("TUNNEL_EDGE_BIND_ADDRESS");
         if let Some(token) = &token {
             command.arg("run").env("TUNNEL_TOKEN", token);
         } else {
