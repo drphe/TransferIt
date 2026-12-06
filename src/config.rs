@@ -14,12 +14,10 @@ pub struct Config {
     #[serde(default)]
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
-    pub local_pem: bool,
+    pub remote_sharing: bool,
     pub user: String,
     pub password: String,
-    pub cert_file: PathBuf,
     pub transfer_dir: PathBuf,
-    pub key_file: PathBuf,
     pub folders: Vec<Share>,
 }
 
@@ -90,12 +88,10 @@ impl Default for Config {
             language: Language::default(),
             start_server_on_launch: Some(false),
             https: false,
-            local_pem: false,
+            remote_sharing: false,
             user: "admin".into(),
             password: String::new(),
-            cert_file: PathBuf::new(),
             transfer_dir: PathBuf::new(),
-            key_file: PathBuf::new(),
             folders: Vec::new(),
         }
     }

@@ -553,6 +553,7 @@ pub struct Server {
     shares: Arc<SharedFolders>,
     share_slots: Vec<Option<String>>,
     log: Log,
+    pub backend_certificate: Option<PathBuf>,
     pub finished: mpsc::Receiver<Result<()>>,
     pub transfers: crate::transfer::Transfers,
     traffic: Traffic,
@@ -616,32 +617,22 @@ impl Server {
                 }
             })
             .collect();
-        let tls = if config.https {
+        let (tls, backend_certificate) = if config.https {
             let _ = rustls::crypto::ring::default_provider().install_default();
-            let paths = if config.local_pem {
-                Some(
-                    local_tls::paths(config.lan, hostname.as_deref()).context(lang.text(
-                        "Không tạo được chứng chỉ PEM local",
-                        "Could not create a local PEM certificate",
-                    ))?,
-                )
-            } else {
-                None
-            };
-            let (cert, key) = paths
-                .as_ref()
-                .map(|(cert, key)| (cert, key))
-                .unwrap_or((&config.cert_file, &config.key_file));
-            Some(
-                runtime
-                    .block_on(RustlsConfig::from_pem_file(cert, key))
-                    .context(lang.text(
-                        "Không tải được chứng chỉ hoặc khóa riêng PEM",
-                        "Could not load the PEM certificate or private key",
-                    ))?,
-            )
+            let (cert, key) =
+                local_tls::paths(config.lan, hostname.as_deref()).context(lang.text(
+                    "Không tạo được chứng chỉ mã hóa cục bộ",
+                    "Could not create a local encryption certificate",
+                ))?;
+            let tls = runtime
+                .block_on(RustlsConfig::from_pem_file(&cert, &key))
+                .context(lang.text(
+                    "Không tải được chứng chỉ mã hóa cục bộ",
+                    "Could not load the local encryption certificate",
+                ))?;
+            (Some(tls), Some(cert))
         } else {
-            None
+            (None, None)
         };
         let ip = if config.lan {
             Ipv4Addr::UNSPECIFIED
@@ -712,6 +703,7 @@ impl Server {
             shares,
             share_slots,
             log,
+            backend_certificate,
             finished,
             transfers,
             traffic,

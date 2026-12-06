@@ -1,0 +1,373 @@
+use super::*;
+
+impl App {
+    pub(super) fn ensure_local_send(&mut self) {
+        if self.local_attempted {
+            return;
+        }
+        self.local_attempted = true;
+        let name = self
+            .config
+            .local_name
+            .trim()
+            .trim_end_matches('.')
+            .trim_end_matches(".local");
+        let alias = if name.is_empty() {
+            crate::APP_NAME.to_owned()
+        } else {
+            format!("{} · {}", crate::APP_NAME, name)
+        };
+        #[cfg(windows)]
+        let received = Some(self.received_sender.clone());
+        #[cfg(not(windows))]
+        let received = None;
+        match LocalSend::start(&self.runtime, alias, self.log.clone(), received) {
+            Ok(service) => {
+                if self.config.transfer_dir.is_dir() {
+                    if let Err(error) =
+                        service.set_destination(&self.config.transfer_dir, self.config.language)
+                    {
+                        self.log.add(format_args!("LocalSend · {error:#}"));
+                    }
+                }
+                self.local_send = Some(service);
+            }
+            Err(error) => self.log.add(format_args!("LocalSend · {error:#}")),
+        }
+    }
+
+    pub(super) fn poll_local_outgoing(&mut self) {
+        if self
+            .local_outgoing
+            .as_ref()
+            .is_none_or(|task| !task.is_finished())
+        {
+            return;
+        }
+        let task = self.local_outgoing.take().unwrap();
+        let lang = self.config.language;
+        match self.runtime.block_on(task) {
+            Ok(Ok(count)) => {
+                let message = if count == 0 {
+                    lang.text(
+                        "Thiết bị đã phản hồi, chưa có tệp được tải lên.",
+                        "The device responded and no files were uploaded.",
+                    )
+                    .into()
+                } else if lang == Language::Vietnamese {
+                    format!("Đã gửi {count} tệp qua LocalSend.")
+                } else {
+                    format!("Sent {count} files via LocalSend.")
+                };
+                self.notice = Some((true, message));
+            }
+            Ok(Err(error)) => self.report(error),
+            Err(error) => self.report(error.into()),
+        }
+    }
+
+    pub(super) fn poll_local_send(&mut self, ui: &Ui) {
+        ui.ctx().request_repaint_after(Duration::from_millis(400));
+        if self
+            .local_send
+            .as_ref()
+            .is_some_and(LocalSend::listener_finished)
+        {
+            self.local_send = None;
+        }
+    }
+
+    pub(super) fn local_target_picker(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        let manual = lang.text("Thủ công (quét QR)", "Manual (scan QR)");
+        let peers = self
+            .local_send
+            .as_ref()
+            .map(LocalSend::peers)
+            .unwrap_or_default();
+        let mut choice = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+            egui::ComboBox::from_id_salt("transfer-target")
+                .width(205.0)
+                .selected_text(
+                    self.local_target
+                        .as_ref()
+                        .map_or(manual, |peer| peer.info.alias.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.local_target.is_none(), manual)
+                        .pointer()
+                        .clicked()
+                    {
+                        choice = Some(None);
+                    }
+                    if peers.is_empty() {
+                        ui.label(lang.text(
+                            "Chưa tìm thấy thiết bị LocalSend",
+                            "No LocalSend devices found",
+                        ));
+                    }
+                    for peer in peers {
+                        let selected = self
+                            .local_target
+                            .as_ref()
+                            .is_some_and(|other| peer.same_device(other));
+                        if ui
+                            .selectable_label(
+                                selected,
+                                format!("{} · {}", peer.info.alias, peer.addr.ip()),
+                            )
+                            .pointer()
+                            .clicked()
+                        {
+                            choice = Some(Some(peer));
+                        }
+                    }
+                })
+                .response
+                .pointer();
+        });
+        if let Some(choice) = choice {
+            self.local_target = choice;
+            self.local_pin.clear();
+        }
+    }
+
+    pub(super) fn local_send_panel(&mut self, ui: &mut Ui, peer: Peer) {
+        let lang = self.config.language;
+        ui.separator();
+        ui.label(format!(
+            "LocalSend · {} · {}",
+            peer.info.alias,
+            peer.addr.ip()
+        ));
+        if self.local_outgoing.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(lang.text(
+                    "Đang chờ thiết bị xác nhận hoặc đang gửi…",
+                    "Waiting for the device or sending…",
+                ));
+            });
+            return;
+        }
+        if self.local_send.is_none() {
+            self.local_send_unavailable(ui);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(lang.text("Mã PIN (nếu thiết bị yêu cầu)", "PIN (if required)"));
+            ui.add(
+                input_line(&mut self.local_pin, 88.0)
+                    .password(true)
+                    .char_limit(12),
+            );
+        });
+        if let Some(paths) = transfer_drop_zone(ui, lang, false, true) {
+            let local = self.local_send.as_ref().unwrap();
+            self.local_outgoing = Some(local.send(
+                &self.runtime,
+                peer,
+                paths,
+                self.local_pin.trim().to_owned(),
+                lang,
+            ));
+        }
+    }
+
+    pub(super) fn local_receive_offer(&mut self, ui: &mut Ui) {
+        let Some(offer) = self.local_send.as_ref().and_then(LocalSend::pending) else {
+            return;
+        };
+        let lang = self.config.language;
+        ui.separator();
+        let size = crate::library::format_size(offer.bytes);
+        let summary = if lang == Language::Vietnamese {
+            format!(
+                "{} ({}) muốn gửi {} tệp · {size}",
+                offer.alias, offer.ip, offer.count
+            )
+        } else {
+            format!(
+                "{} ({}) wants to send {} files · {size}",
+                offer.alias, offer.ip, offer.count
+            )
+        };
+        heading(ui, Icon::Download, &summary, 16.0);
+        for name in &offer.names {
+            ui.label(name);
+        }
+        if offer.count > offer.names.len() {
+            ui.label("…");
+        }
+        ui.horizontal(|ui| {
+            let allow = button(
+                ui,
+                Icon::Download,
+                lang.text("Chấp nhận", "Accept"),
+                ButtonStyle::Primary,
+            )
+            .clicked();
+            let decline = button(
+                ui,
+                Icon::File,
+                lang.text("Từ chối", "Decline"),
+                ButtonStyle::Secondary,
+            )
+            .clicked();
+            if allow || decline {
+                self.local_send.as_ref().unwrap().decide(&offer.id, allow);
+            }
+        });
+        ui.separator();
+    }
+
+    pub(super) fn local_receive_panel(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        ui.separator();
+        if self.local_send.is_some() {
+            ui.label(lang.text(
+                "Thiết bị cùng mạng có thể thấy Tranferit trong LocalSend.",
+                "Devices on the same network can discover Tranferit in LocalSend.",
+            ));
+            self.transfer_destination(ui);
+        } else {
+            self.local_send_unavailable(ui);
+        }
+    }
+
+    fn local_send_unavailable(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.text(
+                "LocalSend chưa hoạt động. Xem Nhật ký để biết chi tiết.",
+                "LocalSend is unavailable. See the activity log.",
+            ));
+            if button(
+                ui,
+                Icon::Link,
+                lang.text("Thử lại", "Retry"),
+                ButtonStyle::Secondary,
+            )
+            .clicked()
+            {
+                self.local_attempted = false;
+            }
+        });
+    }
+
+    pub(super) fn transfer_destination(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        if button(
+            ui,
+            Icon::Folder,
+            lang.text("Chọn thư mục lưu", "Choose destination"),
+            ButtonStyle::Secondary,
+        )
+        .clicked()
+        {
+            let mut dialog = rfd::FileDialog::new();
+            if self.config.transfer_dir.is_dir() {
+                dialog = dialog.set_directory(&self.config.transfer_dir);
+            }
+            if let Some(path) = dialog.pick_folder() {
+                if let (Some(server), Some(qr)) = (&self.server, self.transfer_qr.as_ref()) {
+                    if server.transfers.snapshot(&qr.ticket).is_some()
+                        && let Err(error) =
+                            server.transfers.set_destination(&qr.ticket, &path, lang)
+                    {
+                        self.report(error);
+                        return;
+                    }
+                }
+                if let Some(local) = &self.local_send {
+                    if let Err(error) = local.set_destination(&path, lang) {
+                        self.report(error);
+                        return;
+                    }
+                }
+                self.config.transfer_dir = path;
+                self.dirty = true;
+                self.save();
+            }
+        }
+        if self.config.transfer_dir.is_dir() {
+            ui.label(self.config.transfer_dir.display().to_string());
+        } else {
+            ui.label(lang.text(
+                "Chọn nơi lưu để bắt đầu nhận tệp.",
+                "Choose a folder to receive files.",
+            ));
+        }
+    }
+}
+
+pub(super) fn transfer_drop_zone(
+    ui: &mut Ui,
+    lang: Language,
+    folder: bool,
+    show_folder_picker: bool,
+) -> Option<Vec<PathBuf>> {
+    let palette = Palette::get(ui);
+    let dropped: Vec<_> = ui.input(|input| {
+        input
+            .raw
+            .dropped_files
+            .iter()
+            .filter_map(|file| file.path.clone())
+            .collect()
+    });
+    if !dropped.is_empty() {
+        return Some(dropped);
+    }
+    let dragging = ui.input(|input| !input.raw.hovered_files.is_empty());
+    let text = lang.text(
+        "Kéo thả tệp hoặc thư mục vào đây",
+        "Drop files or folders here",
+    );
+    let pick = if folder {
+        lang.text("Bấm để chọn thư mục", "Click to choose a folder")
+    } else {
+        lang.text("Bấm để chọn tệp", "Click to choose files")
+    };
+    let response = ui
+        .add_sized(
+            [ui.available_width(), 93.0],
+            egui::Button::new(RichText::new(format!("{text}\n{pick}")).size(14.0))
+                .fill(if dragging {
+                    palette.tint
+                } else {
+                    palette.field
+                })
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    if dragging {
+                        palette.accent
+                    } else {
+                        palette.line
+                    },
+                )),
+        )
+        .pointer();
+    if response.clicked() {
+        return if folder {
+            rfd::FileDialog::new().pick_folder().map(|path| vec![path])
+        } else {
+            rfd::FileDialog::new().pick_files()
+        };
+    }
+    if show_folder_picker
+        && button(
+            ui,
+            Icon::Folder,
+            lang.text("Chọn thư mục", "Choose folder"),
+            ButtonStyle::Secondary,
+        )
+        .clicked()
+    {
+        return rfd::FileDialog::new().pick_folder().map(|path| vec![path]);
+    }
+    None
+}

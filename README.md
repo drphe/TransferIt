@@ -22,6 +22,8 @@ Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi
 - **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, Tranferit lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
 - **Ghi chú** đồng bộ khi gõ, tối đa 256 KB. Nút **Gửi bảng nhớ tạm** nằm dưới ô nhập. Nếu trình duyệt cần thao tác thủ công, bấm nút rồi dùng lệnh **Dán** trên điện thoại, hoặc bấm **Sao chép vào bảng nhớ tạm** khi nhận.
 
+Tranferit xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để nhận, chọn thư mục lưu và xác nhận yêu cầu trên máy tính. Để gửi, bấm **Gửi** rồi chọn thiết bị LocalSend trong danh sách bên cạnh. Chọn **Thủ công (quét QR)** để dùng mã QR. Bấm vùng gửi để mở hộp chọn hoặc kéo thả tệp hay thư mục vào đó. Thư mục gửi qua LocalSend được đóng gói thành ZIP. LocalSend sử dụng multicast UDP cổng 53317 và kết nối HTTPS trong mạng nội bộ. Nếu Windows hỏi quyền mạng, chọn mạng riêng.
+
 Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
 
 Số phiên bản nằm dưới logo. Tab **Thông tin** hiển thị các thay đổi mới nhất, tên tác giả BS. Nguyễn Văn Phê và số điện thoại 058258099.
@@ -49,7 +51,9 @@ Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện t�
 
 ### Truy cập LAN và khay hệ thống
 
-Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. Khi bật HTTPS, chọn tệp chứng chỉ và khóa riêng PEM, hoặc bật **Sử dụng Chứng chỉ PEM local**. Chế độ local tự tạo chứng chỉ tự ký và khóa riêng cho tên máy chủ và địa chỉ IP hiện tại, với thời hạn khoảng 50 năm. Khi đổi tên hoặc IP, Tranferit dùng chứng chỉ tương ứng khi khởi động lại. Trình duyệt hoặc thiết bị có thể yêu cầu tin cậy chứng chỉ tự ký.
+Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. HTTP là mặc định. Bật **Mã hóa dữ liệu** để dùng HTTPS với chứng chỉ tự ký cho tên máy chủ và IP hiện tại, thời hạn khoảng 50 năm. Khi tên hoặc IP đổi, khởi động lại máy chủ để dùng chứng chỉ tương ứng. Trình duyệt có thể yêu cầu tin cậy chứng chỉ tự ký.
+
+Trong **Kết nối**, bật **Bật chia sẻ từ xa** để khởi động Tailscale Funnel. Đăng nhập Tailscale lần đầu trong trình duyệt. Trạng thái đăng nhập được lưu tại `%LOCALAPPDATA%\MiniWebDAV\tailscale`. Tailnet cần bật MagicDNS, chứng chỉ HTTPS và cấp quyền Funnel cho thiết bị. Sau khi kết nối, địa chỉ máy chủ hiển thị liên kết HTTPS công khai và IP Tailscale riêng của Tranferit. Người nhận mở liên kết bằng trình duyệt và dùng tên đăng nhập, mật khẩu của máy chủ để xem hoặc tải tệp. Tắt ô chọn hoặc dừng máy chủ để đóng liên kết. [Yêu cầu bật Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 
 Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký hoặc URL của máy chủ và sẽ thấy thông báo xác nhận.
 
@@ -71,5 +75,14 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Tệp Windows build chéo nằm tại `target/x86_64-pc-windows-gnu/release/tranferit.exe`.
+
+Để nhúng Tailscale Funnel trong EXE khi build chéo từ Linux, dùng Go 1.27.4 trở lên và build phần trợ giúp trước.
+
+```sh
+(cd funnel && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o ../target/TranferitFunnel.exe .)
+TRANFERIT_FUNNEL_HELPER="$PWD/target/TranferitFunnel.exe" cargo build --release --locked --target x86_64-pc-windows-gnu
+```
+
+Khi build trực tiếp trên Windows, dùng `go build` trong thư mục `funnel` để tạo `TranferitFunnel.exe` rồi đặt biến môi trường `TRANFERIT_FUNNEL_HELPER` thành đường dẫn tới tệp khi chạy Cargo. Có thể đặt helper đã build cạnh EXE nếu muốn phát triển mà không nhúng trong mỗi lần build. [Giấy phép của Tailscale và các thành phần Go](funnel/NOTICE.txt)
 
 Trên Linux có X11 và OpenGL, dùng `cargo run --locked` để mở giao diện. Có thể chạy trực tiếp máy chủ từ cấu hình JSON bằng `cargo run --locked -- --serve /path/to/config.json`.

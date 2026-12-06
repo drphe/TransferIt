@@ -1,9 +1,14 @@
+mod local_transfer;
 mod style;
 
 use crate::{
     config::{Config, Language, Share, ShareKind, Theme},
+    funnel::{Event as FunnelEvent, Funnel},
     server::{self, Log, Server, TrafficTotals},
-    transfer::Kind,
+    transfer::{
+        Kind,
+        localsend::{LocalSend, Peer},
+    },
 };
 use anyhow::{Context as _, Result};
 use eframe::egui::{
@@ -156,12 +161,12 @@ impl Page {
     fn description(self, lang: Language) -> &'static str {
         match self {
             Self::Server => lang.text(
-                "Địa chỉ, giao thức và quyền truy cập máy chủ.",
-                "Server address, protocol, and access.",
+                "Địa chỉ máy chủ, mã hóa và quyền chia sẻ.",
+                "Server address, encryption, and sharing.",
             ),
             Self::Transfer => lang.text(
-                "Gửi và nhận tệp bằng mã QR trên cùng mạng Wi-Fi.",
-                "Use QR codes to send and receive files on the same Wi-Fi network.",
+                "Gửi và nhận tệp qua mã QR hoặc LocalSend.",
+                "Send and receive files with QR codes or LocalSend.",
             ),
             Self::Shares => lang.text("Quản lý các thư mục chia sẻ.", "Manage shared folders."),
             Self::Logs => lang.text(
@@ -252,12 +257,33 @@ fn format_rate(rate: f64) -> String {
     }
 }
 
+#[derive(Default)]
+enum FunnelStatus {
+    #[default]
+    Off,
+    Starting,
+    Login(String),
+    Ready {
+        url: String,
+        ip: String,
+    },
+    Failed(String),
+}
+
 struct App {
     runtime: Runtime,
     config: Config,
     local_name_edit: String,
     log: Log,
     server: Option<Server>,
+    funnel: Option<Funnel>,
+    funnel_status: FunnelStatus,
+    local_send: Option<LocalSend>,
+    local_attempted: bool,
+    local_destination: bool,
+    local_target: Option<Peer>,
+    local_pin: String,
+    local_outgoing: Option<tokio::task::JoinHandle<Result<usize>>>,
     speed: SpeedMeter,
     transfer_qr: Option<TransferQr>,
     transfer_mode: TransferMode,
@@ -311,6 +337,14 @@ impl App {
             received_files,
             log: Log::default(),
             server: None,
+            funnel: None,
+            funnel_status: FunnelStatus::Off,
+            local_send: None,
+            local_attempted: false,
+            local_destination: false,
+            local_target: None,
+            local_pin: String::new(),
+            local_outgoing: None,
             speed: SpeedMeter::default(),
             transfer_qr: None,
             transfer_mode: TransferMode::Receive,
@@ -385,6 +419,9 @@ impl App {
                     .count();
                 self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
+                if self.config.remote_sharing {
+                    self.start_funnel();
+                }
                 if self.save() && skipped > 0 {
                     let lang = self.config.language;
                     self.notice = Some((
@@ -409,15 +446,14 @@ impl App {
         if self.after_stop.is_some() {
             return;
         }
+        self.funnel = None;
+        self.funnel_status = FunnelStatus::Off;
         if let Some(server) = &self.server {
             server.stop();
             self.after_stop = Some(after_stop);
             self.notice = None;
             self.transfer_qr = None;
             self.send_qr = None;
-            if self.page == Page::Transfer {
-                self.page = Page::Server;
-            }
         }
     }
 
@@ -438,14 +474,13 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             });
         if let Some(outcome) = outcome {
+            self.funnel = None;
+            self.funnel_status = FunnelStatus::Off;
             self.server = None;
             self.speed = SpeedMeter::default();
             let restart = self.after_stop.take() == Some(AfterStop::Restart);
             self.transfer_qr = None;
             self.send_qr = None;
-            if self.page == Page::Transfer {
-                self.page = Page::Server;
-            }
             match outcome {
                 Ok(()) => {
                     self.log.add(lang.text("Máy chủ đã dừng", "Server stopped"));
@@ -678,110 +713,269 @@ impl App {
         }
     }
 
+    fn start_funnel(&mut self) {
+        let Some(server) = &self.server else {
+            return;
+        };
+        match Funnel::launch(server, &self.config.local_name) {
+            Ok(funnel) => {
+                self.funnel = Some(funnel);
+                self.funnel_status = FunnelStatus::Starting;
+            }
+            Err(error) => self.funnel_status = FunnelStatus::Failed(format!("{error:#}")),
+        }
+    }
+
+    fn poll_funnel(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(funnel) = &self.funnel else {
+            return;
+        };
+        loop {
+            match funnel.next() {
+                Ok(FunnelEvent::Login { value }) => {
+                    if let Ok(url) = reqwest::Url::parse(&value) {
+                        if url.scheme() == "https"
+                            && matches!(
+                                url.host_str(),
+                                Some("login.tailscale.com" | "controlplane.tailscale.com")
+                            )
+                        {
+                            let _ = webbrowser::open(&value);
+                            self.funnel_status = FunnelStatus::Login(value);
+                        }
+                    }
+                }
+                Ok(FunnelEvent::Ready { value, ip }) => {
+                    self.funnel_status = FunnelStatus::Ready { url: value, ip };
+                }
+                Ok(FunnelEvent::Error { value }) => {
+                    self.log.add(format_args!("Tailscale Funnel · {value}"));
+                    self.funnel_status = FunnelStatus::Failed(value);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if !matches!(self.funnel_status, FunnelStatus::Failed(_)) {
+                        self.funnel_status = FunnelStatus::Failed(
+                            self.config
+                                .language
+                                .text("Tailscale đã ngắt kết nối.", "Tailscale disconnected.")
+                                .into(),
+                        );
+                    }
+                    self.funnel = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn set_remote_sharing(&mut self) {
+        self.dirty = true;
+        if !self.config.remote_sharing {
+            self.funnel = None;
+            self.funnel_status = FunnelStatus::Off;
+            self.save();
+        } else if self.server.is_some() {
+            self.start_funnel();
+            self.save();
+        } else {
+            self.start_server();
+        }
+    }
+
+    fn address_row(&mut self, ui: &mut Ui, address: &str, label: &str, show_open: bool) {
+        let lang = self.config.language;
+        let palette = Palette::get(ui);
+        control_row(ui, |ui| {
+            ui.label(
+                RichText::new(address)
+                    .monospace()
+                    .size(16.0)
+                    .color(palette.accent),
+            );
+            if button(ui, Icon::Copy, label, ButtonStyle::Secondary).clicked() {
+                self.copy_address(
+                    address.to_owned(),
+                    lang.text("Đã sao chép URL.", "URL copied."),
+                );
+            }
+            if show_open
+                && ui
+                    .add_enabled_ui(self.server.is_some() && self.after_stop.is_none(), |ui| {
+                        button(
+                            ui,
+                            Icon::ExternalLink,
+                            lang.text("Mở", "Open"),
+                            ButtonStyle::Secondary,
+                        )
+                    })
+                    .inner
+                    .clicked()
+            {
+                if let Err(error) = webbrowser::open(address) {
+                    self.report(anyhow::Error::new(error).context(
+                        lang.text("Không mở được trình duyệt", "Could not open the browser"),
+                    ));
+                }
+            }
+        });
+    }
+
     fn server_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         let ip = self.config.lan.then(server::local_ip).flatten();
         let host = self.config.hostname().ok().flatten();
         let endpoint = self.server_endpoint(host.as_deref(), ip);
+        let public = match &self.funnel_status {
+            FunnelStatus::Ready { url, ip } => Some((url.clone(), ip.clone())),
+            _ => None,
+        };
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                heading(
+            heading(
+                ui,
+                Icon::Link,
+                lang.text("Địa chỉ máy chủ", "Server address"),
+                17.0,
+            );
+            if let Some((url, tailscale_ip)) = &public {
+                self.address_row(ui, url, lang.text("Sao chép URL", "Copy URL"), true);
+                if tailscale_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                    ui.label(
+                        RichText::new(format!("Tailscale IP  {tailscale_ip}")).color(palette.muted),
+                    );
+                }
+                ui.separator();
+                ui.label(lang.text("Địa chỉ trong mạng nội bộ", "Local network address"));
+            }
+            self.address_row(ui, &endpoint, lang.text("Sao chép URL", "Copy URL"), true);
+            if let (Some(_), Some(ip)) = (&host, ip) {
+                self.address_row(
                     ui,
-                    Icon::Link,
-                    lang.text("Địa chỉ máy chủ", "Server address"),
-                    17.0,
+                    &self.url(&ip.to_string()),
+                    lang.text("Sao chép IP", "Copy IP"),
+                    false,
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            }
+            match &self.funnel_status {
+                FunnelStatus::Starting => {
+                    ui.label(lang.text("Đang kết nối Tailscale…", "Connecting to Tailscale…"));
+                }
+                FunnelStatus::Login(url) => {
                     if button(
                         ui,
-                        Icon::Copy,
-                        lang.text("Sao chép URL", "Copy URL"),
+                        Icon::ExternalLink,
+                        lang.text("Đăng nhập Tailscale", "Sign in to Tailscale"),
                         ButtonStyle::Secondary,
                     )
                     .clicked()
                     {
-                        self.copy_address(
-                            endpoint.clone(),
-                            lang.text("Đã sao chép URL.", "URL copied."),
-                        );
+                        let _ = webbrowser::open(url);
                     }
-                    let open = ui
-                        .add_enabled_ui(self.server.is_some() && self.after_stop.is_none(), |ui| {
-                            button(
-                                ui,
-                                Icon::ExternalLink,
-                                lang.text("Mở", "Open"),
-                                ButtonStyle::Secondary,
-                            )
-                        })
-                        .inner
-                        .on_disabled_hover_text(lang.text(
-                            "Khởi động máy chủ để mở địa chỉ máy chủ.",
-                            "Start the server to open the server address.",
-                        ));
-                    if open.clicked() {
-                        if let Err(error) = webbrowser::open(&endpoint) {
-                            self.report(anyhow::Error::new(error).context(
-                                lang.text(
-                                    "Không mở được trình duyệt",
-                                    "Could not open the browser",
-                                ),
-                            ));
-                        }
-                    }
-                });
-            });
-            ui.label(
-                RichText::new(endpoint)
-                    .monospace()
-                    .size(17.0)
-                    .color(palette.accent),
-            );
-            if let (Some(_), Some(ip)) = (&host, ip) {
-                let fallback = self.url(&ip.to_string());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {fallback}",
-                            lang.text("Địa chỉ IP phụ:", "Fallback IP address:")
-                        ))
-                        .color(palette.muted),
-                    );
-                    if ui
-                        .button(lang.text("Sao chép IP", "Copy IP"))
-                        .pointer()
-                        .clicked()
+                }
+                FunnelStatus::Failed(error) => {
+                    ui.label(RichText::new(error).color(palette.error));
+                    if button(
+                        ui,
+                        Icon::Link,
+                        lang.text("Thử lại Tailscale", "Retry Tailscale"),
+                        ButtonStyle::Secondary,
+                    )
+                    .clicked()
                     {
-                        self.copy_address(
-                            fallback,
-                            lang.text("Đã sao chép địa chỉ IP.", "IP address copied."),
-                        );
+                        self.funnel = None;
+                        self.start_funnel();
                     }
-                });
+                }
+                FunnelStatus::Off if !self.config.remote_sharing => {
+                    let access = if host.is_some() {
+                        lang.text(
+                            "Tên .local hoạt động trong mạng LAN có hỗ trợ mDNS.",
+                            ".local names work on networks with mDNS support.",
+                        )
+                    } else if self.config.lan {
+                        lang.text(
+                            "Cho phép kết nối qua địa chỉ IPv4.",
+                            "Connect using the IPv4 address.",
+                        )
+                    } else {
+                        lang.text(
+                            "Chỉ cho phép kết nối từ máy này.",
+                            "Connections are limited to this computer.",
+                        )
+                    };
+                    ui.label(RichText::new(access).color(palette.muted));
+                }
+                _ => {}
             }
-            let access = if host.is_some() {
-                lang.text(
-                    "Tên .local hoạt động trong mạng LAN có hỗ trợ mDNS.",
-                    ".local names work on networks with mDNS support.",
-                )
-            } else if self.config.lan {
-                lang.text(
-                    "Cho phép kết nối qua địa chỉ IPv4.",
-                    "Connect using the IPv4 address.",
-                )
-            } else {
-                lang.text(
-                    "Chỉ cho phép kết nối từ máy này.",
-                    "Connections are limited to this computer.",
-                )
-            };
-            ui.label(RichText::new(access).color(palette.muted));
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            if self.config.lan {
+            heading(
+                ui,
+                Icon::Shield,
+                lang.text("Kết nối và xác thực", "Connection and authentication"),
+                17.0,
+            );
+            control_row(ui, |ui| {
                 ui.add_enabled_ui(self.server.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(lang.text("Cổng", "Port"));
+                        self.dirty |= ui.add(input_line(&mut self.config.port, 68.0)).changed();
+                        self.dirty |= aligned_checkbox(
+                            ui,
+                            &mut self.config.https,
+                            lang.text("Mã hóa dữ liệu", "Encrypt data"),
+                        )
+                        .changed();
+                        self.dirty |= aligned_checkbox(
+                            ui,
+                            &mut self.config.lan,
+                            lang.text(
+                                "Cho phép truy cập từ mạng LAN",
+                                "Allow access from the local network",
+                            ),
+                        )
+                        .changed();
+                    });
+                });
+                if ui
+                    .add_enabled_ui(self.after_stop.is_none(), |ui| {
+                        aligned_checkbox(
+                            ui,
+                            &mut self.config.remote_sharing,
+                            lang.text("Bật chia sẻ từ xa", "Enable remote sharing"),
+                        )
+                    })
+                    .inner
+                    .changed()
+                {
+                    self.set_remote_sharing();
+                }
+            });
+            ui.separator();
+            ui.add_enabled_ui(self.server.is_none(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(lang.text("Tên đăng nhập", "Username"));
+                        self.dirty |= ui.add(input_line(&mut self.config.user, 155.0)).changed();
+                    });
+                    ui.vertical(|ui| {
+                        ui.label(lang.text("Mật khẩu", "Password"));
+                        self.dirty |= ui
+                            .add(
+                                input_line(&mut self.config.password, 165.0)
+                                    .password(!self.show_password),
+                            )
+                            .changed();
+                    });
+                    ui.vertical(|ui| {
+                        ui.add_space(19.0);
+                        aligned_checkbox(ui, &mut self.show_password, lang.text("Hiện", "Show"));
+                    });
+                });
+                if self.config.lan {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(lang.text("Tên máy chủ trong LAN", "Server hostname on the LAN"));
                         let field = ui.add(input_line(&mut self.local_name_edit, 176.0));
@@ -801,92 +995,23 @@ impl App {
                             self.apply_local_name();
                         }
                     });
-                });
-                ui.separator();
-            }
-            ui.add_enabled_ui(self.server.is_none(), |ui| {
-                heading(
-                    ui,
-                    Icon::Shield,
-                    lang.text("Kết nối và xác thực", "Connection and authentication"),
-                    17.0,
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(lang.text("Giao thức", "Protocol"));
-                    self.dirty |= ui
-                        .selectable_value(&mut self.config.https, false, "HTTP")
-                        .pointer()
-                        .changed();
-                    self.dirty |= ui
-                        .selectable_value(&mut self.config.https, true, "HTTPS")
-                        .pointer()
-                        .changed();
-                    ui.add_space(17.0);
-                    ui.label(lang.text("Cổng", "Port"));
-                    self.dirty |= ui.add(input_line(&mut self.config.port, 68.0)).changed();
-                });
-                self.dirty |= ui
-                    .checkbox(
-                        &mut self.config.lan,
-                        lang.text(
-                            "Cho phép truy cập từ mạng LAN",
-                            "Allow access from the local network",
-                        ),
-                    )
-                    .pointer()
-                    .changed();
-                if self.config.lan && !self.config.https {
-                    ui.label(
-                        RichText::new(lang.text(
-                            "HTTP gửi thông tin đăng nhập qua mạng mà không mã hóa.",
-                            "HTTP sends credentials over the network without encryption.",
-                        ))
-                        .color(palette.error),
-                    );
                 }
-                if self.config.https {
-                    self.dirty |= ui
-                        .checkbox(
-                            &mut self.config.local_pem,
-                            lang.text("Sử dụng Chứng chỉ PEM local", "Use local PEM certificate"),
-                        )
-                        .pointer()
-                        .changed();
-                    if !self.config.local_pem {
-                        self.dirty |= choose_file(
-                            ui,
-                            lang.text("Chứng chỉ PEM", "PEM certificate"),
-                            &mut self.config.cert_file,
-                        );
-                        self.dirty |= choose_file(
-                            ui,
-                            lang.text("Khóa riêng PEM", "PEM private key"),
-                            &mut self.config.key_file,
-                        );
-                    }
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(lang.text("Tên đăng nhập", "Username"));
-                        self.dirty |= ui.add(input_line(&mut self.config.user, 155.0)).changed();
-                    });
-                    ui.vertical(|ui| {
-                        ui.label(lang.text("Mật khẩu", "Password"));
-                        self.dirty |= ui
-                            .add(
-                                input_line(&mut self.config.password, 165.0)
-                                    .password(!self.show_password),
-                            )
-                            .changed();
-                    });
-                    ui.vertical(|ui| {
-                        ui.add_space(22.0);
-                        ui.checkbox(&mut self.show_password, lang.text("Hiện", "Show"))
-                            .pointer();
-                    });
-                });
             });
+            if self.config.lan && !self.config.https {
+                ui.label(
+                    RichText::new(lang.text(
+                        "HTTP gửi thông tin đăng nhập qua mạng mà không mã hóa.",
+                        "HTTP sends credentials over the network without encryption.",
+                    ))
+                    .color(palette.error),
+                );
+            }
+            if self.config.remote_sharing {
+                ui.label(RichText::new(lang.text(
+                    "Tailscale Funnel cung cấp liên kết HTTPS công khai. Người nhận dùng tên đăng nhập và mật khẩu để xem hoặc tải tệp.",
+                    "Tailscale Funnel provides a public HTTPS link. Recipients sign in with the sharing username and password to view or download files."
+                )).color(palette.muted));
+            }
         });
     }
 
@@ -1127,6 +1252,9 @@ impl App {
     fn transfer_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
+        self.ensure_local_send();
+        self.poll_local_send(ui);
+        let qr_enabled = self.config.lan && self.server.is_some() && self.after_stop.is_none();
         if self
             .folder_task
             .as_ref()
@@ -1160,14 +1288,56 @@ impl App {
                     .clicked()
                     {
                         self.transfer_mode = mode;
-                        if self.active_transfer_qr().is_none() && self.config.lan {
+                        if qr_enabled
+                            && self.active_transfer_qr().is_none()
+                            && !self.local_destination
+                            && self.local_target.is_none()
+                        {
                             self.create_transfer_qr(ui.ctx());
                         }
                     }
                 }
+                if self.transfer_mode == TransferMode::Send {
+                    self.local_target_picker(ui);
+                } else if ui
+                    .selectable_label(self.local_destination, "LocalSend")
+                    .pointer()
+                    .clicked()
+                {
+                    self.local_destination = !self.local_destination;
+                }
             });
-            if !self.config.lan {
-                ui.label(lang.text("Bật truy cập từ mạng LAN trong Kết nối và khởi động lại máy chủ để dùng điện thoại.", "Enable LAN access in Connection and restart the server to use your phone."));
+            self.local_receive_offer(ui);
+            if self.transfer_mode == TransferMode::Send {
+                if let Some(peer) = self.local_target.clone() {
+                    self.local_send_panel(ui, peer);
+                    return;
+                }
+            } else if self.local_destination || !qr_enabled {
+                self.local_receive_panel(ui);
+                if self.local_destination {
+                    return;
+                }
+            }
+
+            if !qr_enabled {
+                ui.label(lang.text(
+                    "Để quét mã QR, bật truy cập LAN và khởi động máy chủ trong tab Kết nối.",
+                    "To use a QR code, enable LAN access and start the server in Connection.",
+                ));
+                return;
+            }
+            if self.active_transfer_qr().is_none() {
+                if button(
+                    ui,
+                    Icon::Qr,
+                    lang.text("Tạo mã QR", "Create QR code"),
+                    ButtonStyle::Secondary,
+                )
+                .clicked()
+                {
+                    self.create_transfer_qr(ui.ctx());
+                }
                 return;
             }
             let session = self
@@ -1284,49 +1454,27 @@ impl App {
             return;
         };
         if self.transfer_mode == TransferMode::Receive {
-            if button(
-                ui,
-                Icon::Folder,
-                lang.text("Chọn thư mục lưu", "Choose destination"),
-                ButtonStyle::Secondary,
-            )
-            .clicked()
+            self.transfer_destination(ui);
+        } else if self.folder_task.is_some() {
+            ui.label(lang.text("Đang đóng gói thư mục…", "Preparing folder…"));
+        } else {
+            let choose_folder = self.transfer_kind == Kind::Folder;
+            if let Some(paths) = local_transfer::transfer_drop_zone(ui, lang, choose_folder, false)
             {
-                let mut dialog = rfd::FileDialog::new();
-                if self.config.transfer_dir.is_dir() {
-                    dialog = dialog.set_directory(&self.config.transfer_dir);
-                }
-                if let Some(path) = dialog.pick_folder() {
-                    match transfers.set_destination(&ticket, &path, lang) {
+                let folders = paths.iter().filter(|path| path.is_dir()).count();
+                if folders == 0 {
+                    match transfers.set_files(&ticket, &paths, lang) {
                         Ok(()) => {
-                            self.config.transfer_dir = path;
-                            self.dirty = true;
-                            self.save();
+                            self.send_files = paths;
+                            self.transfer_kind = Kind::File;
+                            transfers.set_kind(&ticket, Kind::File);
                         }
-                        Err(err) => self.report(err),
+                        Err(error) => self.report(error),
                     }
-                }
-            }
-            if !self.config.transfer_dir.as_os_str().is_empty() {
-                ui.label(self.config.transfer_dir.display().to_string());
-            } else {
-                ui.label(lang.text(
-                    "Chọn nơi lưu trước khi gửi từ điện thoại.",
-                    "Choose a destination before sending from the phone.",
-                ));
-            }
-        } else if self.transfer_kind == Kind::Folder {
-            if self.folder_task.is_some() {
-                ui.label(lang.text("Đang đóng gói thư mục…", "Preparing folder…"));
-            } else if button(
-                ui,
-                Icon::Folder,
-                lang.text("Chọn thư mục gửi", "Choose folder to send"),
-                ButtonStyle::Secondary,
-            )
-            .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                } else if paths.len() == 1 {
+                    let path = paths.into_iter().next().unwrap();
+                    self.transfer_kind = Kind::Folder;
+                    transfers.set_kind(&ticket, Kind::Folder);
                     self.folder_task = Some(self.runtime.spawn_blocking(move || {
                         transfers.set_folder(&ticket, &path)?;
                         Ok(path
@@ -1335,29 +1483,24 @@ impl App {
                             .to_string_lossy()
                             .into_owned())
                     }));
+                } else {
+                    self.report(anyhow::anyhow!(
+                        "{}",
+                        lang.text(
+                            "Chọn một thư mục hoặc nhiều tệp cho mỗi mã QR.",
+                            "Choose one folder or multiple files per QR code.",
+                        )
+                    ));
                 }
             }
-            if let Some(folder) = &self.send_folder {
-                ui.label(format!("{folder}.zip"));
-            }
-        } else {
-            if button(
-                ui,
-                Icon::File,
-                lang.text("Chọn tệp gửi", "Choose files to send"),
-                ButtonStyle::Secondary,
-            )
-            .clicked()
-            {
-                if let Some(files) = rfd::FileDialog::new().pick_files() {
-                    match transfers.set_files(&ticket, &files, lang) {
-                        Ok(()) => self.send_files = files,
-                        Err(err) => self.report(err),
-                    }
+            if self.transfer_kind == Kind::Folder {
+                if let Some(folder) = &self.send_folder {
+                    ui.label(format!("{folder}.zip"));
                 }
-            }
-            for file in &self.send_files {
-                ui.label(file.file_name().unwrap_or_default().to_string_lossy());
+            } else {
+                for file in &self.send_files {
+                    ui.label(file.file_name().unwrap_or_default().to_string_lossy());
+                }
             }
         }
     }
@@ -1478,20 +1621,20 @@ impl App {
             ));
             for change in [
                 lang.text(
-                    "Thêm và bỏ chia sẻ trong lúc máy chủ chạy. Nhật ký ghi lại thư mục lỗi.",
-                    "Add and remove shares while the server runs. Unavailable folders are logged.",
+                    "Chia sẻ từ xa bằng liên kết HTTPS của Tailscale Funnel.",
+                    "Share remotely with a Tailscale Funnel HTTPS link.",
                 ),
                 lang.text(
-                    "Gửi ghi chú trực tiếp và gửi văn bản từ bảng nhớ tạm.",
-                    "Send live notes and text from the clipboard.",
+                    "Tìm thiết bị LocalSend, gửi và nhận tệp ngay trong tab Truyền tệp.",
+                    "Discover LocalSend devices and send or receive files in File transfer.",
                 ),
                 lang.text(
-                    "Thư viện có giao diện sáng, tối và theo hệ thống.",
-                    "The library has light, dark, and system themes.",
+                    "Kéo thả tệp và thư mục vào vùng gửi.",
+                    "Drag files and folders into the send area.",
                 ),
                 lang.text(
-                    "HTTPS có thể tự tạo PEM. Nhật ký hiển thị giờ máy, IP và thiết bị.",
-                    "HTTPS can generate PEM files. Logs show local time, IP, and device details.",
+                    "Bật mã hóa HTTPS bằng một ô chọn, dùng chứng chỉ tự tạo.",
+                    "Enable HTTPS with a single checkbox and automatic certificates.",
                 ),
             ] {
                 ui.label(format!("• {change}"));
@@ -1503,7 +1646,7 @@ impl App {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            control_row(ui, |ui| {
                 heading(
                     ui,
                     Icon::Folder,
@@ -1540,25 +1683,53 @@ impl App {
                 );
             }
             let mut remove = None;
-            for (index, share) in self.config.folders.iter_mut().enumerate() {
-                let present = share.path.is_dir();
-                let active = present
-                    && self
-                        .server
-                        .as_ref()
-                        .is_none_or(|server| server.share_active(index));
-                ui.separator();
-                ui.push_id(index, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if active && self.server.is_none() {
-                            ui.label(lang.text("Tên URL", "URL name"));
-                            self.dirty |= ui.add(input_line(&mut share.name, 118.0)).changed();
-                            ui.label(lang.text("Kiểu", "Type"));
-                            self.dirty |= share_kind(ui, "kind", &mut share.kind);
+            const NAME_WIDTH: f32 = 151.0;
+            egui::Grid::new("shared-folders")
+                .num_columns(5)
+                .min_row_height(16.0)
+                .spacing([10.0, 3.0])
+                .with_row_color(|row, style| {
+                    (row > 0 && ((row - 1) / 2) % 2 == 0).then_some(style.visuals.faint_bg_color)
+                })
+                .show(ui, |ui| {
+                    if !self.config.folders.is_empty() {
+                        ui.label(title(lang.text("Tên URL", "URL name"), 13.0));
+                        ui.label(title(lang.text("Kiểu", "Type"), 13.0));
+                        ui.label(title(lang.text("Quyền", "Access"), 13.0));
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
+                    }
+                    for (index, share) in self.config.folders.iter_mut().enumerate() {
+                        let present = share.path.is_dir();
+                        let active = present
+                            && self
+                                .server
+                                .as_ref()
+                                .is_none_or(|server| server.share_active(index));
+                        let editable = active && self.server.is_none();
+                        let path = share.path.display().to_string();
+                        if editable {
                             self.dirty |= ui
-                                .checkbox(&mut share.readonly, lang.text("Chỉ đọc", "Read-only"))
-                                .pointer()
+                                .add(input_line(&mut share.name, NAME_WIDTH - 12.0).id_salt(index))
+                                .on_hover_text(&path)
                                 .changed();
+                        } else {
+                            ui.add_sized(
+                                [NAME_WIDTH, CONTROL_HEIGHT],
+                                egui::Label::new(title(format!("/{}", share.name), 15.0))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&path);
+                        }
+                        if editable {
+                            self.dirty |= share_kind(ui, ("kind", index), &mut share.kind);
+                            self.dirty |= aligned_checkbox(
+                                ui,
+                                &mut share.readonly,
+                                lang.text("Chỉ đọc", "Read-only"),
+                            )
+                            .changed();
                             if button(
                                 ui,
                                 Icon::Folder,
@@ -1576,23 +1747,25 @@ impl App {
                                     self.dirty = true;
                                 }
                             }
-                        } else {
-                            ui.label(title(format!("/{}", share.name), 15.0));
-                            if !active {
-                                ui.label(
-                                    RichText::new(if present {
-                                        lang.text("Chia sẻ chưa hoạt động", "Share is inactive")
-                                    } else {
-                                        lang.text("Không tìm thấy thư mục", "Folder unavailable")
-                                    })
-                                    .color(palette.error),
-                                );
+                        } else if active {
+                            ui.label(share_kind_label(share.kind));
+                            ui.label(if share.readonly {
+                                lang.text("Chỉ đọc", "Read-only")
                             } else {
-                                ui.label(share_kind_label(share.kind));
-                                if share.readonly {
-                                    ui.label(lang.text("Chỉ đọc", "Read-only"));
-                                }
-                            }
+                                lang.text("Đọc/ghi", "Read/write")
+                            });
+                            ui.label("");
+                        } else {
+                            ui.label("");
+                            ui.label("");
+                            ui.label(
+                                RichText::new(if present {
+                                    lang.text("Chưa hoạt động", "Inactive share")
+                                } else {
+                                    lang.text("Mất thư mục", "Folder unavailable")
+                                })
+                                .color(palette.error),
+                            );
                         }
                         if ui
                             .add_enabled(
@@ -1608,10 +1781,16 @@ impl App {
                         {
                             remove = Some(index);
                         }
-                    });
-                    ui.label(RichText::new(share.path.display().to_string()).color(palette.muted));
+                        ui.end_row();
+                        ui.add_sized(
+                            [NAME_WIDTH, 16.0],
+                            egui::Label::new(RichText::new(&path).size(11.0).color(palette.muted))
+                                .truncate(),
+                        )
+                        .on_hover_text(path);
+                        ui.end_row();
+                    }
                 });
-            }
             if let Some(index) = remove {
                 self.confirm_remove_share(index);
             }
@@ -1816,27 +1995,21 @@ impl App {
                     Page::About,
                 ] {
                     let selected = self.page == page;
-                    let enabled = page != Page::Transfer
-                        || (self.server.is_some() && self.after_stop.is_none());
-                    let response = ui
-                        .add_enabled_ui(enabled, |ui| {
-                            button(
-                                ui,
-                                page.icon(),
-                                page.title(self.config.language),
-                                ButtonStyle::Navigation { selected },
-                            )
-                        })
-                        .inner;
-                    let response = response.on_disabled_hover_text(lang.text(
-                        "Khởi động máy chủ để truyền tệp.",
-                        "Start the server to transfer files.",
-                    ));
-                    if response.clicked() && !selected {
+                    if button(
+                        ui,
+                        page.icon(),
+                        page.title(lang),
+                        ButtonStyle::Navigation { selected },
+                    )
+                    .clicked()
+                        && !selected
+                    {
                         self.page = page;
                         self.notice = None;
                         if page == Page::Transfer
+                            && self.server.is_some()
                             && self.config.lan
+                            && self.after_stop.is_none()
                             && self.active_transfer_qr().is_none()
                         {
                             self.create_transfer_qr(ctx);
@@ -1965,6 +2138,8 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.poll_server();
+        self.poll_funnel();
+        self.poll_local_outgoing();
         #[cfg(windows)]
         self.sync_tray();
         if let Some(server) = &self.server {
@@ -2027,6 +2202,14 @@ impl eframe::App for App {
     }
 }
 
+fn control_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), CONTROL_HEIGHT),
+        Layout::left_to_right(Align::Center).with_main_wrap(true),
+        contents,
+    );
+}
+
 fn input_line(text: &mut String, width: f32) -> TextEdit<'_> {
     TextEdit::singleline(text)
         .desired_width(width)
@@ -2041,39 +2224,33 @@ fn share_kind_label(kind: ShareKind) -> &'static str {
     }
 }
 
-fn share_kind(ui: &mut Ui, id: &str, value: &mut ShareKind) -> bool {
+fn share_kind(ui: &mut Ui, id: impl std::hash::Hash, value: &mut ShareKind) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id)
-        .width(100.0)
-        .selected_text(share_kind_label(*value))
-        .show_ui(ui, |ui| {
-            for kind in [ShareKind::Media, ShareKind::Document] {
-                changed |= ui
-                    .selectable_value(value, kind, share_kind_label(kind))
-                    .pointer()
-                    .changed();
-            }
-        })
-        .response
-        .pointer();
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+        egui::ComboBox::from_id_salt(id)
+            .width(100.0)
+            .selected_text(share_kind_label(*value))
+            .show_ui(ui, |ui| {
+                for kind in [ShareKind::Media, ShareKind::Document] {
+                    changed |= ui
+                        .selectable_value(value, kind, share_kind_label(kind))
+                        .pointer()
+                        .changed();
+                }
+            })
+            .response
+            .pointer();
+    });
     changed
 }
 
-fn choose_file(ui: &mut Ui, label: &str, path: &mut PathBuf) -> bool {
-    let palette = Palette::get(ui);
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        if ui.button(label).pointer().clicked() {
-            if let Some(file) = rfd::FileDialog::new().set_title(label).pick_file() {
-                *path = file;
-                changed = true;
-            }
-        }
-        if !path.as_os_str().is_empty() {
-            ui.label(RichText::new(path.display().to_string()).color(palette.muted));
-        }
-    });
-    changed
+fn aligned_checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+        ui.checkbox(value, label).pointer()
+    })
+    .inner
 }
 
 trait PointerCursor {

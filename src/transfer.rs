@@ -1,4 +1,5 @@
 mod folders;
+pub mod localsend;
 
 use crate::config::Language;
 use anyhow::{Context, Result, ensure};

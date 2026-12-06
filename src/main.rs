@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
+mod funnel;
 mod library;
 mod server;
 mod transfer;
