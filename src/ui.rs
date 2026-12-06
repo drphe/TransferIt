@@ -1831,8 +1831,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Chia sẻ màn hình hoặc cửa sổ kèm tùy chọn âm thanh, qua LAN hoặc Cloudflare Tunnel.",
-                "Share a display or app window with optional audio over LAN or Cloudflare Tunnel.",
+                "Con trỏ ổn định hơn, thêm xoay và cách lấp đầy màn hình, tự đóng phiên QR khi mất kết nối.",
+                "A steadier cursor, screen rotation and fit modes, and automatic QR session closure on disconnect.",
             ));
         });
     }

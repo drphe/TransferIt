@@ -162,6 +162,12 @@ pub fn start(feed: Arc<Feed>, source: Source, sound: bool) -> Result<()> {
                 video.stop();
             }
         })?;
+    if let Source::Monitor(monitor) = source {
+        let cursor = feed.clone();
+        thread::Builder::new()
+            .name("screen-cursor".into())
+            .spawn(move || track_cursor(&cursor, monitor))?;
+    }
     if sound {
         let sound = feed.clone();
         if let Err(error) = thread::Builder::new()
@@ -292,7 +298,7 @@ impl Buffers {
                     SRCCOPY,
                 )
             } else {
-                let copied = StretchBlt(
+                StretchBlt(
                     bitmap.dc,
                     0,
                     0,
@@ -304,11 +310,7 @@ impl Buffers {
                     width,
                     height,
                     SRCCOPY | CAPTUREBLT,
-                );
-                if copied != 0 {
-                    draw_cursor(bitmap.dc, &rect, scale, output_width, output_height);
-                }
-                copied
+                )
             }
         };
         ensure!(copied != 0, "Windows could not capture the selected source");
@@ -324,42 +326,47 @@ impl Buffers {
     }
 }
 
-fn draw_cursor(dc: HDC, rect: &RECT, scale: f64, width: i32, height: i32) {
-    let mut cursor = CURSORINFO {
-        cbSize: size_of::<CURSORINFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { GetCursorInfo(&mut cursor) } == 0 || cursor.flags & CURSOR_SHOWING == 0 {
-        return;
-    }
-    let x = (f64::from(cursor.ptScreenPos.x - rect.left) * scale) as i32;
-    let y = (f64::from(cursor.ptScreenPos.y - rect.top) * scale) as i32;
-    if (0..width).contains(&x) && (0..height).contains(&y) {
-        let mut info = ICONINFO::default();
-        if unsafe { GetIconInfo(cursor.hCursor, &mut info) } != 0 {
-            let hotspot_x = (f64::from(info.xHotspot) * scale) as i32;
-            let hotspot_y = (f64::from(info.yHotspot) * scale) as i32;
-            let size = (32.0 * scale).round().max(12.0) as i32;
-            unsafe {
-                DrawIconEx(
-                    dc,
-                    x - hotspot_x,
-                    y - hotspot_y,
-                    cursor.hCursor,
-                    size,
-                    size,
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
-                if !info.hbmColor.is_null() {
-                    DeleteObject(info.hbmColor.cast());
-                }
-                if !info.hbmMask.is_null() {
-                    DeleteObject(info.hbmMask.cast());
-                }
+fn track_cursor(feed: &Feed, monitor: usize) {
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut last_visible = None;
+    while !feed.stopped() {
+        let position = monitor_info(monitor as HMONITOR).and_then(|info| {
+            let mut cursor = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetCursorInfo(&mut cursor) } == 0 {
+                return None;
             }
-        }
+            let rect = info.monitorInfo.rcMonitor;
+            let x = cursor.ptScreenPos.x - rect.left;
+            let y = cursor.ptScreenPos.y - rect.top;
+            let width = rect.right - rect.left;
+            let height = rect.bottom - rect.top;
+            if !(0..width).contains(&x) || !(0..height).contains(&y) {
+                last_visible = None;
+                return None;
+            }
+            if cursor.flags & CURSOR_SHOWING != 0 {
+                last_visible = Some(Instant::now());
+            }
+            last_visible
+                .filter(|seen| seen.elapsed() < Duration::from_millis(100))
+                .map(|_| {
+                    [
+                        (i64::from(x) * 65535 / i64::from(width)) as u16,
+                        (i64::from(y) * 65535 / i64::from(height)) as u16,
+                    ]
+                })
+        });
+        feed.cursor.send_if_modified(|previous| {
+            if *previous == position {
+                return false;
+            }
+            *previous = position;
+            true
+        });
+        thread::sleep(Duration::from_millis(33));
     }
 }
 

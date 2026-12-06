@@ -58,6 +58,7 @@ pub struct Frame {
 
 pub struct Feed {
     pub video: watch::Sender<Option<Arc<Frame>>>,
+    pub cursor: watch::Sender<Option<[u16; 2]>>,
     pub audio: broadcast::Sender<Bytes>,
     stopped: watch::Sender<bool>,
     viewers: Arc<Semaphore>,
@@ -72,6 +73,7 @@ impl Feed {
     fn new(sound: bool) -> Self {
         Self {
             video: watch::channel(None).0,
+            cursor: watch::channel(None).0,
             audio: broadcast::channel(10).0,
             stopped: watch::channel(false).0,
             viewers: Arc::new(Semaphore::new(4)),
@@ -167,7 +169,11 @@ impl Shares {
         if path == SCRIPT {
             return (
                 [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                include_str!("screen/view.js"),
+                concat!(
+                    include_str!("qr_session.js"),
+                    "\n",
+                    include_str!("screen/view.js")
+                ),
             )
                 .into_response();
         }
@@ -211,6 +217,7 @@ pub fn packet(kind: u8, payload: &[u8]) -> Bytes {
 struct Viewer {
     _permit: OwnedSemaphorePermit,
     video: watch::Receiver<Option<Arc<Frame>>>,
+    cursor: watch::Receiver<Option<[u16; 2]>>,
     audio: broadcast::Receiver<Bytes>,
     stopped: watch::Receiver<bool>,
     heartbeat: tokio::time::Interval,
@@ -222,9 +229,12 @@ fn stream_response(feed: &Feed) -> Response {
     };
     let mut video = feed.video.subscribe();
     video.mark_changed();
+    let mut cursor = feed.cursor.subscribe();
+    cursor.mark_changed();
     let viewer = Viewer {
         _permit: permit,
         video,
+        cursor,
         audio: feed.audio.subscribe(),
         stopped: feed.stopped.subscribe(),
         heartbeat: tokio::time::interval(Duration::from_secs(4)),
@@ -240,6 +250,17 @@ fn stream_response(feed: &Feed) -> Response {
                         || Bytes::from_static(&[3, 0, 0, 0, 0]),
                         |frame| frame.jpeg.clone(),
                     ))
+                }
+                changed = viewer.cursor.changed() => {
+                    changed.ok()?;
+                    Some(match *viewer.cursor.borrow_and_update() {
+                        Some([x, y]) => {
+                            let [x0, x1] = x.to_be_bytes();
+                            let [y0, y1] = y.to_be_bytes();
+                            packet(4, &[x0, x1, y0, y1])
+                        }
+                        None => Bytes::from_static(&[4, 0, 0, 0, 0]),
+                    })
                 }
                 sound = viewer.audio.recv() => match sound {
                     Ok(data) => Some(data),

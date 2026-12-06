@@ -372,7 +372,11 @@ impl Transfers {
         if req.uri().path() == SCRIPT && req.method() == Method::GET {
             return Some(response(
                 "application/javascript; charset=utf-8",
-                include_str!("transfer.js"),
+                concat!(
+                    include_str!("qr_session.js"),
+                    "\n",
+                    include_str!("transfer.js")
+                ),
             ));
         }
         let target = req.uri().path().strip_prefix(PREFIX)?;

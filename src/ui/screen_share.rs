@@ -73,7 +73,7 @@ impl ActiveShare {
             self.preview = None;
             self.last_frame = None;
         }
-        draw_preview(ui, lang, self.preview.as_ref());
+        draw_preview(ui, lang, self.preview.as_ref(), *self.feed.cursor.borrow());
     }
 }
 
@@ -124,31 +124,47 @@ impl Panel {
             .find(|choice| Some(choice.source) == self.source)
             .map(|choice| choice.name.as_str())
             .unwrap_or_else(|| lang.text("Không tìm thấy nguồn", "No source found"));
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-            egui::ComboBox::from_id_salt("screen-source")
-                .width(ui.available_width().min(365.0))
-                .truncate()
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for choice in &self.choices {
-                        let name = if choice.primary {
-                            format!("{} · {}", choice.name, lang.text("Chính", "Primary"))
-                        } else {
-                            choice.name.clone()
-                        };
-                        if ui
-                            .selectable_label(self.source == Some(choice.source), name)
-                            .pointer()
-                            .clicked()
-                        {
-                            self.source = Some(choice.source);
+        let width = 340.0_f32.min(ui.available_width());
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, CONTROL_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_max_width(width - 2.0 * ui.spacing().button_padding.x);
+                ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+                egui::ComboBox::from_id_salt("screen-source")
+                    .width(width)
+                    .height(470.0)
+                    .truncate()
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for choice in &self.choices {
+                            let name = if choice.primary {
+                                format!("{} · {}", choice.name, lang.text("Chính", "Primary"))
+                            } else {
+                                choice.name.clone()
+                            };
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 30.0],
+                                    egui::Button::selectable(
+                                        self.source == Some(choice.source),
+                                        name.as_str(),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(name)
+                                .pointer()
+                                .clicked()
+                            {
+                                self.source = Some(choice.source);
+                            }
                         }
-                    }
-                })
-                .response
-                .pointer();
-        });
+                    })
+                    .response
+                    .on_hover_text(label)
+                    .pointer();
+            },
+        );
         if button(
             ui,
             Icon::Refresh,
@@ -162,7 +178,12 @@ impl Panel {
     }
 }
 
-fn draw_preview(ui: &mut Ui, lang: Language, texture: Option<&egui::TextureHandle>) {
+fn draw_preview(
+    ui: &mut Ui,
+    lang: Language,
+    texture: Option<&egui::TextureHandle>,
+    cursor: Option<[u16; 2]>,
+) {
     let colors = Palette::get(ui);
     ui.label(title(lang.text("Xem trước", "Preview"), 14.0));
     Frame::new()
@@ -179,7 +200,26 @@ fn draw_preview(ui: &mut Ui, lang: Language, texture: Option<&egui::TextureHandl
                     if let Some(texture) = texture {
                         let size = texture.size_vec2();
                         let factor = (width / size.x).min(height / size.y);
-                        ui.image((texture.id(), size * factor));
+                        let image = ui.image((texture.id(), size * factor));
+                        if let Some([x, y]) = cursor {
+                            let rect = image.rect;
+                            let point = rect.min
+                                + Vec2::new(
+                                    rect.width() * f32::from(x),
+                                    rect.height() * f32::from(y),
+                                ) / 65535.0;
+                            ui.painter()
+                                .with_clip_rect(rect)
+                                .add(egui::Shape::convex_polygon(
+                                    vec![
+                                        point,
+                                        point + Vec2::new(10.0, 10.0),
+                                        point + Vec2::new(1.0, 13.0),
+                                    ],
+                                    Color32::WHITE,
+                                    egui::Stroke::new(1.0_f32, Color32::BLACK),
+                                ));
+                        }
                     } else {
                         ui.label(
                             RichText::new(lang.text("Đang chờ hình ảnh", "Waiting for video"))
@@ -451,7 +491,7 @@ impl App {
                                 );
                             }
                         } else {
-                            draw_preview(ui, lang, None);
+                            draw_preview(ui, lang, None, None);
                         }
                     },
                 );

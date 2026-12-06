@@ -28,6 +28,7 @@ li a { flex: none; text-decoration: none; }
 progress { width: 100%; accent-color: #0d6862; }
 #status { overflow-wrap: anywhere; }
 #status[data-error] { color: #a22130; }
+#disconnect { max-width: 558px; margin: 16px auto; padding: 14px; color: #8b2732; background: #fff4f4; border: 1px solid #ddb8bc; border-radius: 8px; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid #0d6862; outline-offset: 3px; }
 </style>
@@ -35,6 +36,7 @@ progress { width: 100%; accent-color: #0d6862; }
 </head>
 <body>
 <header>TranferIt</header>
+<aside id="disconnect" role="status" hidden></aside>
 <main>
 <nav aria-label="Loại dữ liệu">
 <button type="button" data-kind="file" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v5h4"/></svg><span>Tệp</span></button>

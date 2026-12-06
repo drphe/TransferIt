@@ -12,12 +12,19 @@
       padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left)); background: #182629 }
     strong { font-size: 18px }
     .actions { display: flex; gap: 8px; flex-wrap: wrap }
-    button { min-height: 38px; border: 1px solid #44645f; background: #243b39; color: inherit; border-radius: 6px;
+    button, select { min-height: 38px; border: 1px solid #44645f; background: #243b39; color: inherit; border-radius: 6px;
       padding: 4px 12px; font: inherit; cursor: pointer }
     button:hover, button[aria-pressed=true] { background: #1d5f54 }
     main { flex: 1; position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden }
-    img { width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0 }
-    p { position: relative; margin: 12px; padding: 10px 14px; border-radius: 6px; background: #172527; text-align: center }
+    #surface { position: absolute; top: 50%; left: 50%; overflow: hidden; pointer-events: none }
+    #picture { width: 100%; height: 100%; display: block }
+    #pointer { position: absolute; width: 16px; height: 21px; overflow: visible }
+    #status, #disconnect { position: relative; margin: 12px; padding: 10px 14px; border-radius: 6px; background: #172527; text-align: center }
+    #disconnect { position: absolute; z-index: 2; background: #482127; color: #fff2f1 }
+    .immersive header { position: absolute; z-index: 3; inset: env(safe-area-inset-top) env(safe-area-inset-right) auto auto;
+      max-width: 100%; background: #182629d9; padding: 6px; border-radius: 0 0 0 6px }
+    .immersive header strong { display: none }
+    [hidden] { display: none !important }
   </style>
   <script src="/.screen-view.js" defer></script>
 </head>
@@ -25,13 +32,23 @@
   <header>
     <strong>TranferIt</strong>
     <div class="actions">
+      <button id="rotate" type="button" title="Xoay hình 90 độ">↻ Xoay</button>
+      <select id="fit" aria-label="Cách vừa màn hình">
+        <option value="contain">Vừa khung</option>
+        <option value="cover">Phủ kín</option>
+        <option value="stretch">Kéo giãn</option>
+      </select>
       <button id="sound" type="button" aria-pressed="false" hidden>Bật âm thanh</button>
-      <button id="full" type="button" hidden>Toàn màn hình</button>
+      <button id="full" type="button" aria-pressed="false">Toàn màn hình</button>
     </div>
   </header>
   <main>
-    <img id="picture" alt="Màn hình phụ" hidden>
+    <div id="surface">
+      <canvas id="picture" aria-label="Màn hình phụ" hidden></canvas>
+      <svg id="pointer" viewBox="0 0 16 21" aria-hidden="true" hidden><path fill="white" stroke="#172225" stroke-width="1.2" stroke-linejoin="round" d="M.7.7V17l4.1-4.4 3.4 7 2.9-1.3-3.4-7.1 6 .1Z"/></svg>
+    </div>
     <p id="status" role="status">Đang kết nối…</p>
+    <aside id="disconnect" role="status" hidden></aside>
   </main>
 </body>
 </html>
