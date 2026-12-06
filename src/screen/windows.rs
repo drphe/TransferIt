@@ -275,11 +275,7 @@ impl Buffers {
             SetStretchBltMode(bitmap.dc, HALFTONE);
             if let Some(handle) = window {
                 let window_bitmap = Bitmap::ensure_size(&mut self.window, screen.0, width, height)?;
-                PatBlt(window_bitmap.dc, 0, 0, width, height, BLACKNESS);
-                // Never substitute a crop of the desktop, which could expose a different app.
-                if PrintWindow(handle, window_bitmap.dc, 2) == 0
-                    && PrintWindow(handle, window_bitmap.dc, 0) == 0
-                {
+                if !window_bitmap.render_window(handle) {
                     return Ok(None);
                 }
                 StretchBlt(
@@ -386,6 +382,40 @@ struct Bitmap {
 }
 
 impl Bitmap {
+    fn render_window(&self, hwnd: HWND) -> bool {
+        // Ask the selected window to paint itself. A desktop crop could reveal other apps.
+        unsafe { PatBlt(self.dc, 0, 0, self.size.0, self.size.1, BLACKNESS) };
+        let composed = unsafe { PrintWindow(hwnd, self.dc, 2) } != 0;
+        if composed && self.has_visible_pixels() {
+            return true;
+        }
+        let painted = unsafe { PrintWindow(hwnd, self.dc, 0) } != 0;
+        if painted && self.has_visible_pixels() {
+            return true;
+        }
+        let notified = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_PRINT,
+                self.dc as usize,
+                (PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN) as LPARAM,
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                250,
+                null_mut(),
+            )
+        } != 0;
+        composed || painted || notified
+    }
+
+    fn has_visible_pixels(&self) -> bool {
+        unsafe { GdiFlush() };
+        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
+        let pixels = unsafe { slice::from_raw_parts(self.pixels.cast::<u32>(), width * height) };
+        (1..=5).any(|y| {
+            (1..=5).any(|x| pixels[height * y / 6 * width + width * x / 6] & 0x00ff_ffff != 0)
+        })
+    }
+
     fn ensure_size(slot: &mut Option<Self>, source: HDC, width: i32, height: i32) -> Result<&Self> {
         if slot.as_ref().is_none_or(|old| old.size != (width, height)) {
             *slot = Some(Self::new(source, width, height)?);
