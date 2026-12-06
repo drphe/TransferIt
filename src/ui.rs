@@ -3,7 +3,7 @@ mod style;
 
 use crate::{
     config::{Config, Language, Share, ShareKind, Theme},
-    funnel::{Event as FunnelEvent, Funnel},
+    funnel::{Event as FunnelEvent, Funnel, Setup as FunnelSetup, trusted_tailscale_url},
     server::{self, Log, Server, TrafficTotals},
     transfer::{
         Kind,
@@ -263,6 +263,12 @@ enum FunnelStatus {
     Off,
     Starting,
     Login(String),
+    Setup {
+        code: FunnelSetup,
+        detail: String,
+        link: String,
+    },
+    Publishing,
     Ready {
         url: String,
         ip: String,
@@ -734,17 +740,20 @@ impl App {
         loop {
             match funnel.next() {
                 Ok(FunnelEvent::Login { value }) => {
-                    if let Ok(url) = reqwest::Url::parse(&value) {
-                        if url.scheme() == "https"
-                            && matches!(
-                                url.host_str(),
-                                Some("login.tailscale.com" | "controlplane.tailscale.com")
-                            )
-                        {
-                            let _ = webbrowser::open(&value);
-                            self.funnel_status = FunnelStatus::Login(value);
-                        }
+                    if trusted_tailscale_url(&value) {
+                        let _ = webbrowser::open(&value);
+                        self.funnel_status = FunnelStatus::Login(value);
                     }
+                }
+                Ok(FunnelEvent::Setup { code, value, link }) => {
+                    self.funnel_status = FunnelStatus::Setup {
+                        code,
+                        detail: value,
+                        link,
+                    };
+                }
+                Ok(FunnelEvent::Starting) => {
+                    self.funnel_status = FunnelStatus::Publishing;
                 }
                 Ok(FunnelEvent::Ready { value, ip }) => {
                     self.funnel_status = FunnelStatus::Ready { url: value, ip };
@@ -781,6 +790,52 @@ impl App {
             self.save();
         } else {
             self.start_server();
+        }
+    }
+
+    fn funnel_setup(ui: &mut Ui, lang: Language, code: &FunnelSetup, detail: &str, link: &str) {
+        let (message, action, fallback) = match code {
+            FunnelSetup::Device => (
+                lang.text("Đã đăng nhập. Thiết bị Tranferit đang chờ quản trị viên phê duyệt.", "Signed in. The Tranferit device is waiting for administrator approval."),
+                lang.text("Quản lý thiết bị", "Manage devices"),
+                "https://login.tailscale.com/admin/machines",
+            ),
+            FunnelSetup::Https => (
+                lang.text("Đã đăng nhập. Tailnet cần bật chứng chỉ HTTPS để dùng Funnel.", "Signed in. Enable HTTPS certificates on the tailnet to use Funnel."),
+                lang.text("Bật HTTPS cho Funnel", "Enable HTTPS for Funnel"),
+                "https://login.tailscale.com/admin/dns",
+            ),
+            FunnelSetup::Policy => (
+                lang.text("Đã đăng nhập. Thiết bị Tranferit đang chờ quyền Funnel.", "Signed in. The Tranferit device is waiting for Funnel access."),
+                lang.text("Cấp quyền Funnel", "Enable Funnel access"),
+                "https://login.tailscale.com/admin/acls",
+            ),
+            FunnelSetup::Domain => (
+                lang.text("Đã đăng nhập. Đang chờ tên miền HTTPS từ Tailscale. Kiểm tra MagicDNS và chứng chỉ HTTPS.", "Signed in. Waiting for an HTTPS domain from Tailscale. Check MagicDNS and HTTPS certificates."),
+                lang.text("Mở cài đặt DNS", "Open DNS settings"),
+                "https://login.tailscale.com/admin/dns",
+            ),
+            FunnelSetup::Port => (
+                lang.text("Đã đăng nhập. Chính sách Funnel cần cho phép cổng 443, 8443 hoặc 10000.", "Signed in. Funnel policy must allow port 443, 8443, or 10000."),
+                lang.text("Mở chính sách truy cập", "Open access policy"),
+                "https://login.tailscale.com/admin/acls",
+            ),
+        };
+        ui.label(message);
+        if !detail.trim().is_empty() {
+            ui.label(
+                RichText::new(detail.trim())
+                    .size(12.0)
+                    .color(Palette::get(ui).muted),
+            );
+        }
+        if button(ui, Icon::ExternalLink, action, ButtonStyle::Secondary).clicked() {
+            let address = if trusted_tailscale_url(link) {
+                link
+            } else {
+                fallback
+            };
+            let _ = webbrowser::open(address);
         }
     }
 
@@ -874,6 +929,15 @@ impl App {
                         let _ = webbrowser::open(url);
                     }
                 }
+                FunnelStatus::Setup { code, detail, link } => {
+                    Self::funnel_setup(ui, lang, code, detail, link);
+                }
+                FunnelStatus::Publishing => {
+                    ui.label(lang.text(
+                        "Đã đăng nhập. Đang mở liên kết Funnel…",
+                        "Signed in. Opening the Funnel link…",
+                    ));
+                }
                 FunnelStatus::Failed(error) => {
                     ui.label(RichText::new(error).color(palette.error));
                     if button(
@@ -918,85 +982,17 @@ impl App {
                 lang.text("Kết nối và xác thực", "Connection and authentication"),
                 17.0,
             );
-            control_row(ui, |ui| {
-                ui.add_enabled_ui(self.server.is_none(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(lang.text("Cổng", "Port"));
-                        self.dirty |= ui.add(input_line(&mut self.config.port, 68.0)).changed();
-                        self.dirty |= aligned_checkbox(
-                            ui,
-                            &mut self.config.https,
-                            lang.text("Mã hóa dữ liệu", "Encrypt data"),
-                        )
-                        .changed();
-                        self.dirty |= aligned_checkbox(
-                            ui,
-                            &mut self.config.lan,
-                            lang.text(
-                                "Cho phép truy cập từ mạng LAN",
-                                "Allow access from the local network",
-                            ),
-                        )
-                        .changed();
-                    });
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if ui.available_width() >= 665.0 {
+                ui.columns(2, |columns| {
+                    self.connection_options(&mut columns[0]);
+                    self.connection_identity(&mut columns[1]);
                 });
-                if ui
-                    .add_enabled_ui(self.after_stop.is_none(), |ui| {
-                        aligned_checkbox(
-                            ui,
-                            &mut self.config.remote_sharing,
-                            lang.text("Bật chia sẻ từ xa", "Enable remote sharing"),
-                        )
-                    })
-                    .inner
-                    .changed()
-                {
-                    self.set_remote_sharing();
-                }
-            });
-            ui.separator();
-            ui.add_enabled_ui(self.server.is_none(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(lang.text("Tên đăng nhập", "Username"));
-                        self.dirty |= ui.add(input_line(&mut self.config.user, 155.0)).changed();
-                    });
-                    ui.vertical(|ui| {
-                        ui.label(lang.text("Mật khẩu", "Password"));
-                        self.dirty |= ui
-                            .add(
-                                input_line(&mut self.config.password, 165.0)
-                                    .password(!self.show_password),
-                            )
-                            .changed();
-                    });
-                    ui.vertical(|ui| {
-                        ui.add_space(19.0);
-                        aligned_checkbox(ui, &mut self.show_password, lang.text("Hiện", "Show"));
-                    });
-                });
-                if self.config.lan {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(lang.text("Tên máy chủ trong LAN", "Server hostname on the LAN"));
-                        let field = ui.add(input_line(&mut self.local_name_edit, 176.0));
-                        let changed = self.local_name_edit != self.config.local_name;
-                        if ui
-                            .add_enabled(
-                                changed,
-                                egui::Button::new(lang.text("Áp dụng tên", "Apply hostname"))
-                                    .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
-                            )
-                            .pointer()
-                            .clicked()
-                            || (changed
-                                && field.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
-                            self.apply_local_name();
-                        }
-                    });
-                }
-            });
+            } else {
+                self.connection_options(ui);
+                ui.separator();
+                self.connection_identity(ui);
+            }
             if self.config.lan && !self.config.https {
                 ui.label(
                     RichText::new(lang.text(
@@ -1011,6 +1007,93 @@ impl App {
                     "Tailscale Funnel cung cấp liên kết HTTPS công khai. Người nhận dùng tên đăng nhập và mật khẩu để xem hoặc tải tệp.",
                     "Tailscale Funnel provides a public HTTPS link. Recipients sign in with the sharing username and password to view or download files."
                 )).color(palette.muted));
+            }
+        });
+    }
+
+    fn connection_options(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        ui.add_enabled_ui(self.server.is_none(), |ui| {
+            control_row(ui, |ui| {
+                ui.label(lang.text("Cổng", "Port"));
+                self.dirty |= ui.add(input_line(&mut self.config.port, 68.0)).changed();
+            });
+            self.dirty |= ui
+                .checkbox(
+                    &mut self.config.https,
+                    lang.text("Mã hóa dữ liệu", "Encrypt data"),
+                )
+                .pointer()
+                .changed();
+            self.dirty |= ui
+                .checkbox(
+                    &mut self.config.lan,
+                    lang.text(
+                        "Cho phép truy cập từ mạng LAN",
+                        "Allow access from the local network",
+                    ),
+                )
+                .pointer()
+                .changed();
+        });
+        if ui
+            .add_enabled(
+                self.after_stop.is_none(),
+                egui::Checkbox::new(
+                    &mut self.config.remote_sharing,
+                    lang.text("Bật chia sẻ từ xa", "Enable remote sharing"),
+                ),
+            )
+            .pointer()
+            .changed()
+        {
+            self.set_remote_sharing();
+        }
+    }
+
+    fn connection_identity(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        ui.add_enabled_ui(self.server.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(lang.text("Tên đăng nhập", "Username"));
+                    self.dirty |= ui.add(input_line(&mut self.config.user, 135.0)).changed();
+                });
+                ui.vertical(|ui| {
+                    ui.label(lang.text("Mật khẩu", "Password"));
+                    self.dirty |= ui
+                        .add(
+                            input_line(&mut self.config.password, 140.0)
+                                .password(!self.show_password),
+                        )
+                        .changed();
+                });
+            });
+            ui.checkbox(
+                &mut self.show_password,
+                lang.text("Hiện mật khẩu", "Show password"),
+            )
+            .pointer();
+            if self.config.lan {
+                ui.label(lang.text("Tên máy chủ trong LAN", "Server hostname on the LAN"));
+                control_row(ui, |ui| {
+                    let field = ui.add(input_line(&mut self.local_name_edit, 155.0));
+                    let changed = self.local_name_edit != self.config.local_name;
+                    if ui
+                        .add_enabled(
+                            changed,
+                            egui::Button::new(lang.text("Áp dụng tên", "Apply hostname"))
+                                .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
+                        )
+                        .pointer()
+                        .clicked()
+                        || (changed
+                            && field.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        self.apply_local_name();
+                    }
+                });
             }
         });
     }
@@ -1621,20 +1704,16 @@ impl App {
             ));
             for change in [
                 lang.text(
-                    "Chia sẻ từ xa bằng liên kết HTTPS của Tailscale Funnel.",
-                    "Share remotely with a Tailscale Funnel HTTPS link.",
+                    "Danh sách thư mục rộng hơn, với đường phân cách từng hàng.",
+                    "Wider shared folder list with row dividers.",
                 ),
                 lang.text(
-                    "Tìm thiết bị LocalSend, gửi và nhận tệp ngay trong tab Truyền tệp.",
-                    "Discover LocalSend devices and send or receive files in File transfer.",
+                    "Các ô chọn và tên máy chủ dễ theo dõi hơn trong tab Kết nối.",
+                    "Connection options and hostname controls are easier to scan.",
                 ),
                 lang.text(
-                    "Kéo thả tệp và thư mục vào vùng gửi.",
-                    "Drag files and folders into the send area.",
-                ),
-                lang.text(
-                    "Bật mã hóa HTTPS bằng một ô chọn, dùng chứng chỉ tự tạo.",
-                    "Enable HTTPS with a single checkbox and automatic certificates.",
+                    "Tailscale tự tiếp tục khi thiết bị được phê duyệt hoặc được cấp quyền Funnel.",
+                    "Tailscale continues after device approval or Funnel access is granted.",
                 ),
             ] {
                 ui.label(format!("• {change}"));
@@ -1683,14 +1762,16 @@ impl App {
                 );
             }
             let mut remove = None;
-            const NAME_WIDTH: f32 = 151.0;
+            let table_width = ui.available_width();
+            let table_left = ui.cursor().left();
+            let name_width = (table_width - 443.0).max(96.0);
+            let folder_count = self.config.folders.len();
+            ui.spacing_mut().button_padding.x = 8.0;
             egui::Grid::new("shared-folders")
                 .num_columns(5)
                 .min_row_height(16.0)
-                .spacing([10.0, 3.0])
-                .with_row_color(|row, style| {
-                    (row > 0 && ((row - 1) / 2) % 2 == 0).then_some(style.visuals.faint_bg_color)
-                })
+                .spacing([8.0, 3.0])
+                .striped(false)
                 .show(ui, |ui| {
                     if !self.config.folders.is_empty() {
                         ui.label(title(lang.text("Tên URL", "URL name"), 13.0));
@@ -1711,12 +1792,12 @@ impl App {
                         let path = share.path.display().to_string();
                         if editable {
                             self.dirty |= ui
-                                .add(input_line(&mut share.name, NAME_WIDTH - 12.0).id_salt(index))
+                                .add(input_line(&mut share.name, name_width - 12.0).id_salt(index))
                                 .on_hover_text(&path)
                                 .changed();
                         } else {
                             ui.add_sized(
-                                [NAME_WIDTH, CONTROL_HEIGHT],
+                                [name_width, CONTROL_HEIGHT],
                                 egui::Label::new(title(format!("/{}", share.name), 15.0))
                                     .truncate(),
                             )
@@ -1783,12 +1864,19 @@ impl App {
                         }
                         ui.end_row();
                         ui.add_sized(
-                            [NAME_WIDTH, 16.0],
+                            [name_width, 16.0],
                             egui::Label::new(RichText::new(&path).size(11.0).color(palette.muted))
                                 .truncate(),
                         )
                         .on_hover_text(path);
                         ui.end_row();
+                        if index + 1 < folder_count {
+                            ui.painter().hline(
+                                table_left..=table_left + table_width,
+                                ui.cursor().top() - 1.5,
+                                egui::Stroke::new(1.0_f32, palette.line),
+                            );
+                        }
                     }
                 });
             if let Some(index) = remove {

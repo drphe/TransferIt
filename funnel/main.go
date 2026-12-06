@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,8 +26,10 @@ import (
 
 type event struct {
 	Kind  string `json:"kind"`
-	Value string `json:"value"`
+	Value string `json:"value,omitempty"`
 	IP    string `json:"ip,omitempty"`
+	Code  string `json:"code,omitempty"`
+	Link  string `json:"link,omitempty"`
 }
 
 var output sync.Mutex
@@ -97,43 +100,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	loginContext, stopChecking := context.WithTimeout(ctx, 4*time.Minute)
-	defer stopChecking()
-	go func() {
-		var last string
-		var requested bool
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			st, err := client.StatusWithoutPeers(loginContext)
-			if err == nil {
-				if st.AuthURL != "" && st.AuthURL != last {
-					last = st.AuthURL
-					emit(event{Kind: "login", Value: last})
-				} else if st.BackendState == "NeedsLogin" && st.AuthURL == "" && !requested {
-					requested = true
-					_ = client.StartLoginInteractive(loginContext)
-				}
-			}
-			select {
-			case <-loginContext.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	status, err := node.Up(loginContext)
+	status, port, err := waitForFunnel(ctx, client, 2*time.Second, emit)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return errors.New("Tailscale sign-in timed out. Check network access and retry.")
-		}
 		return err
 	}
-	stopChecking()
-	if len(status.CertDomains) == 0 {
-		return errors.New("enable MagicDNS and HTTPS certificates in your Tailscale admin console")
-	}
-	listener, err := node.ListenFunnel("tcp", ":443")
+	portText := strconv.Itoa(int(port))
+	listener, err := node.ListenFunnel("tcp", ":"+portText)
 	if err != nil {
 		return fmt.Errorf("could not enable Funnel (check the tailnet Funnel policy): %w", err)
 	}
@@ -145,7 +117,11 @@ func run(ctx context.Context) error {
 			break
 		}
 	}
-	emit(event{Kind: "ready", Value: "https://" + status.CertDomains[0] + "/", IP: ip.String()})
+	host := status.CertDomains[0]
+	if port != 443 {
+		host = net.JoinHostPort(host, portText)
+	}
+	emit(event{Kind: "ready", Value: "https://" + host + "/", IP: ip.String()})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	go func() {
 		<-ctx.Done()

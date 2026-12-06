@@ -10,11 +10,49 @@ use std::{
 };
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Setup {
+    Device,
+    Https,
+    Policy,
+    Domain,
+    Port,
+}
+
+pub fn trusted_tailscale_url(value: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| host == "tailscale.com" || host.ends_with(".tailscale.com"))
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Event {
-    Login { value: String },
-    Ready { value: String, ip: String },
-    Error { value: String },
+    Login {
+        value: String,
+    },
+    Setup {
+        code: Setup,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        link: String,
+    },
+    Starting,
+    Ready {
+        value: String,
+        ip: String,
+    },
+    Error {
+        value: String,
+    },
 }
 
 pub struct Funnel {
@@ -131,5 +169,29 @@ fn executable() -> Result<(PathBuf, Option<tempfile::TempDir>)> {
         let program = std::env::current_exe()?.with_file_name(name);
         anyhow::ensure!(program.is_file(), "Tailscale Funnel helper is missing");
         Ok((program, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_optional_setup_details_and_checks_tailscale_links() -> Result<()> {
+        let status: Event = serde_json::from_str(
+            r#"{"kind":"setup","code":"device","link":"https://login.tailscale.com/admin/machines"}"#,
+        )?;
+        assert!(
+            matches!(status, Event::Setup { code: Setup::Device, value, link } if value.is_empty() && trusted_tailscale_url(&link))
+        );
+        assert!(trusted_tailscale_url("https://tailscale.com/s/https"));
+        assert!(!trusted_tailscale_url(
+            "https://login.tailscale.com.example.com/"
+        ));
+        assert!(!trusted_tailscale_url(
+            "https://login.tailscale.com@example.com/"
+        ));
+        assert!(!trusted_tailscale_url("http://login.tailscale.com/"));
+        Ok(())
     }
 }
