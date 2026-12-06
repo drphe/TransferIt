@@ -1,3 +1,4 @@
+mod discovery;
 mod receive;
 pub use receive::Offer;
 
@@ -20,17 +21,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use tokio::{net::UdpSocket, runtime::Runtime, task::JoinHandle};
+use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
 use tokio_util::io::ReaderStream;
 
-const PORT: u16 = 53317;
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
-const PEER_TTL: Duration = Duration::from_secs(45);
+pub const PORT: u16 = 53317;
+const PEER_TTL: Duration = Duration::from_secs(90);
 const API: &str = "/api/localsend/v2";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -43,8 +43,14 @@ pub struct Info {
     fingerprint: String,
     port: u16,
     protocol: String,
-    #[serde(default)]
-    announce: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    announce: Option<bool>,
+}
+
+impl Info {
+    fn announces(&self) -> bool {
+        self.announce.unwrap_or(true)
+    }
 }
 
 #[derive(Clone)]
@@ -52,11 +58,16 @@ pub struct Peer {
     pub info: Info,
     pub addr: SocketAddr,
     seen: Instant,
+    last_dial: Option<Instant>,
 }
 
 impl Peer {
     pub fn same_device(&self, other: &Self) -> bool {
-        self.addr == other.addr && self.info.fingerprint == other.info.fingerprint
+        self.addr == other.addr
+            && self
+                .info
+                .fingerprint
+                .eq_ignore_ascii_case(&other.info.fingerprint)
     }
 
     fn endpoint(&self, route: &str) -> String {
@@ -64,31 +75,44 @@ impl Peer {
     }
 
     fn client(&self, identity: &Identity) -> Result<reqwest::Client> {
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(4))
-            .read_timeout(IDLE_TIMEOUT);
-        if self.info.protocol == "https" {
-            let provider = rustls::crypto::ring::default_provider();
-            let algorithms = provider.signature_verification_algorithms;
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-                .with_safe_default_protocol_versions()?
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(PinnedCert {
-                    fingerprint: self.info.fingerprint.clone(),
-                    algorithms,
-                }))
-                .with_client_auth_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
-            builder = builder.use_preconfigured_tls(config);
-        }
-        Ok(builder.build()?)
+        peer_client(
+            identity,
+            self.info.protocol == "https",
+            Some(&self.info.fingerprint),
+        )
     }
+}
+
+fn peer_client(
+    identity: &Identity,
+    https: bool,
+    fingerprint: Option<&str>,
+) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(4))
+        .read_timeout(IDLE_TIMEOUT)
+        .tls_info(https && fingerprint.is_none());
+    if https {
+        let provider = rustls::crypto::ring::default_provider();
+        let algorithms = provider.signature_verification_algorithms;
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCert {
+                fingerprint: fingerprint.map(str::to_owned),
+                algorithms,
+            }))
+            .with_client_auth_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
+        builder = builder.use_preconfigured_tls(config);
+    }
+    Ok(builder.build()?)
 }
 
 #[derive(Debug)]
 struct PinnedCert {
-    fingerprint: String,
+    fingerprint: Option<String>,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
@@ -101,15 +125,15 @@ impl ServerCertVerifier for PinnedCert {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if format!("{:x}", Sha256::digest(certificate.as_ref()))
-            .eq_ignore_ascii_case(&self.fingerprint)
-        {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::General(
-                "LocalSend certificate does not match discovery".into(),
-            ))
+        if let Some(expected) = &self.fingerprint {
+            let actual = format!("{:X}", Sha256::digest(certificate.as_ref()));
+            if !expected.eq_ignore_ascii_case(&actual) {
+                return Err(rustls::Error::General(
+                    "LocalSend certificate does not match discovery".into(),
+                ));
+            }
         }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -144,15 +168,19 @@ struct Shared {
     identity: Arc<Identity>,
     info: Info,
     peers: Mutex<HashMap<SocketAddr, Peer>>,
+    interfaces: Mutex<Vec<Ipv4Addr>>,
+    refresh: Notify,
     incoming: Mutex<receive::Incoming>,
     log: Log,
     received: Option<mpsc::Sender<PathBuf>>,
 }
 
 impl Shared {
-    fn remember(&self, ip: IpAddr, info: Info) -> Option<(Peer, bool)> {
+    fn remember(&self, ip: IpAddr, info: Info, dial: bool) -> Option<Peer> {
         if !lan_address(ip)
-            || info.fingerprint == self.info.fingerprint
+            || info
+                .fingerprint
+                .eq_ignore_ascii_case(&self.info.fingerprint)
             || info.port == 0
             || !info.version.starts_with("2.")
             || !matches!(info.protocol.as_str(), "http" | "https")
@@ -166,19 +194,30 @@ impl Shared {
             return None;
         }
         let addr = SocketAddr::new(ip, info.port);
-        let peer = Peer {
+        let mut peer = Peer {
             info,
             addr,
             seen: Instant::now(),
+            last_dial: None,
         };
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|_, peer| peer.seen.elapsed() < PEER_TTL);
         if peers.len() >= 128 && !peers.contains_key(&addr) {
             return None;
         }
-        let previous = peers.insert(addr, peer.clone());
-        let new = previous.is_none_or(|previous| !previous.same_device(&peer));
-        Some((peer, new))
+        peer.last_dial = peers
+            .get(&addr)
+            .filter(|previous| previous.same_device(&peer))
+            .and_then(|previous| previous.last_dial);
+        let should_dial = dial
+            && peer
+                .last_dial
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(8));
+        if should_dial {
+            peer.last_dial = Some(Instant::now());
+        }
+        peers.insert(addr, peer.clone());
+        (!dial || should_dial).then_some(peer)
     }
 }
 
@@ -213,7 +252,6 @@ impl LocalSend {
             cert.pem().into_bytes(),
             key.serialize_pem().into_bytes(),
         ))?;
-        let socket = multicast_socket()?;
         let shared = Arc::new(Shared {
             identity: Arc::new(Identity {
                 cert: cert.der().clone(),
@@ -221,15 +259,17 @@ impl LocalSend {
             }),
             info: Info {
                 alias,
-                version: "2.1".into(),
+                version: "2.2".into(),
                 device_model: Some("Tranferit".into()),
                 device_type: Some("desktop".into()),
                 fingerprint: format!("{:X}", Sha256::digest(cert.der().as_ref())),
                 port: addr.port(),
                 protocol: "https".into(),
-                announce: false,
+                announce: None,
             },
             peers: Mutex::default(),
+            interfaces: Mutex::default(),
+            refresh: Notify::new(),
             incoming: Mutex::default(),
             log,
             received,
@@ -255,7 +295,7 @@ impl LocalSend {
                 .await?;
             Ok(())
         });
-        let discovery = runtime.spawn(discover(socket, shared.clone()));
+        let discovery = runtime.spawn(discovery::run(shared.clone()));
         let incoming = shared.clone();
         let expiry = runtime.spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
@@ -285,7 +325,26 @@ impl LocalSend {
     }
 
     pub fn listener_finished(&self) -> bool {
-        self.listener.is_finished() || self.discovery.is_finished()
+        self.listener.is_finished()
+    }
+
+    pub fn refresh(&self) {
+        self.shared.refresh.notify_one();
+    }
+
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.shared
+            .interfaces
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|ip| SocketAddr::new((*ip).into(), self.shared.info.port))
+            .collect()
+    }
+
+    pub fn find(&self, runtime: &Runtime, endpoint: SocketAddr) -> JoinHandle<Result<Peer>> {
+        let shared = self.shared.clone();
+        runtime.spawn(discovery::find_at(shared, endpoint))
     }
 
     pub fn set_destination(&self, path: &std::path::Path, lang: Language) -> Result<()> {
@@ -326,22 +385,6 @@ impl Drop for LocalSend {
     }
 }
 
-fn multicast_socket() -> Result<std::net::UdpSocket> {
-    let socket = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )?;
-    socket.set_reuse_address(true)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
-    let interface = crate::server::local_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
-    socket.join_multicast_v4(&GROUP, &interface)?;
-    socket.set_multicast_if_v4(&interface)?;
-    socket.set_multicast_ttl_v4(1)?;
-    Ok(socket.into())
-}
-
 async fn info(State(state): State<Arc<Shared>>) -> Json<Info> {
     Json(state.info.clone())
 }
@@ -351,56 +394,8 @@ async fn register(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(info): Json<Info>,
 ) -> Json<Info> {
-    state.remember(addr.ip(), info);
+    state.remember(addr.ip(), info, false);
     Json(state.info.clone())
-}
-
-async fn discover(socket: std::net::UdpSocket, state: Arc<Shared>) {
-    let Ok(socket) = UdpSocket::from_std(socket) else {
-        return;
-    };
-    let socket = Arc::new(socket);
-    let group = SocketAddrV4::new(GROUP, PORT);
-    let mut announcement = state.info.clone();
-    announcement.announce = true;
-    let payload = serde_json::to_vec(&announcement).unwrap();
-    let mut timer = tokio::time::interval(Duration::from_secs(12));
-    let budget = Arc::new(tokio::sync::Semaphore::new(8));
-    let mut buffer = [0u8; 4096];
-    loop {
-        tokio::select! {
-            _ = timer.tick() => { let _ = socket.send_to(&payload, group).await; }
-            result = socket.recv_from(&mut buffer) => {
-                let Ok((length, addr)) = result else { return; };
-                let Ok(info) = serde_json::from_slice::<Info>(&buffer[..length]) else { continue; };
-                let announce = info.announce;
-                let Some((peer, is_new)) = state.remember(addr.ip(), info) else { continue; };
-                if announce && is_new {
-                    let Ok(permit) = budget.clone().try_acquire_owned() else { continue; };
-                    let state = state.clone();
-                    let socket = socket.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        let registered = async {
-                            let response = peer.client(&state.identity)?.post(peer.endpoint("register"))
-                                .timeout(Duration::from_secs(4)).json(&state.info).send().await?
-                                .error_for_status()?;
-                            let info = response.json::<Info>().await?;
-                            state.remember(peer.addr.ip(), info);
-                            Ok::<(), anyhow::Error>(())
-                        }.await;
-                        if registered.is_err() {
-                            let payload = serde_json::to_vec(&state.info).unwrap();
-                            let _ = socket.send_to(&payload, group).await;
-                        }
-                    });
-                } else if announce {
-                    let payload = serde_json::to_vec(&state.info).unwrap();
-                    let _ = socket.send_to(&payload, group).await;
-                }
-            }
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -557,6 +552,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recognizes_v22_announcements_and_v21_replies() -> Result<()> {
+        let announcement = r#"{
+            "alias":"Phone","version":"2.2","fingerprint":"fixture",
+            "port":53317,"protocol":"http","deviceType":"mobile"
+        }"#;
+        let decoded: Info = serde_json::from_str(announcement)?;
+        assert!(decoded.announces());
+        let old_reply = r#"{
+            "alias":"Old phone","version":"2.1","fingerprint":"legacy",
+            "port":53317,"protocol":"http","announce":false
+        }"#;
+        assert!(!serde_json::from_str::<Info>(old_reply)?.announces());
+        Ok(())
+    }
+
+    #[test]
     fn discovers_and_transfers_to_a_peer_after_approval() -> Result<()> {
         let runtime = Runtime::new()?;
         let root = tempfile::tempdir()?;
@@ -568,21 +579,13 @@ mod tests {
         let receiver = LocalSend::start(&runtime, "Test receiver".into(), Log::default(), None)?;
         receiver.set_destination(&inbox, Language::English)?;
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let (peer, _) = sender
+        let peer = sender
             .shared
-            .remember(ip, receiver.shared.info.clone())
+            .remember(ip, receiver.shared.info.clone(), false)
             .unwrap();
         runtime.block_on(async {
-            let remote = peer
-                .client(&sender.shared.identity)?
-                .post(peer.endpoint("register"))
-                .json(&sender.shared.info)
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<Info>()
-                .await?;
-            assert_eq!(remote.fingerprint, peer.info.fingerprint);
+            let discovered = discovery::find_at(sender.shared.clone(), peer.addr).await?;
+            assert!(discovered.same_device(&peer));
             assert!(
                 receiver
                     .peers()

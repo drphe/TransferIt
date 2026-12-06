@@ -75,6 +75,25 @@ impl App {
         {
             self.local_send = None;
         }
+        if self
+            .local_lookup
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+        {
+            let task = self.local_lookup.take().unwrap();
+            match self.runtime.block_on(task) {
+                Ok(Ok(peer)) => {
+                    self.local_target = Some(peer);
+                    self.local_pin.clear();
+                    self.local_address_edit = None;
+                }
+                Ok(Err(error)) => self.report(error.context(self.config.language.text(
+                    "Không tìm thấy thiết bị ở địa chỉ đã nhập",
+                    "No LocalSend device answered at that address",
+                ))),
+                Err(error) => self.report(error.into()),
+            }
+        }
     }
 
     pub(super) fn local_target_picker(&mut self, ui: &mut Ui) {
@@ -132,6 +151,84 @@ impl App {
         if let Some(choice) = choice {
             self.local_target = choice;
             self.local_pin.clear();
+        }
+    }
+
+    pub(super) fn local_discovery_actions(&mut self, ui: &mut Ui) {
+        let lang = self.config.language;
+        if button(
+            ui,
+            Icon::Link,
+            lang.text("Tìm lại", "Find again"),
+            ButtonStyle::Secondary,
+        )
+        .clicked()
+        {
+            if let Some(local) = &self.local_send {
+                local.refresh();
+            } else {
+                self.local_attempted = false;
+            }
+        }
+        if self.local_send.is_some()
+            && button(
+                ui,
+                Icon::Plus,
+                lang.text("Nhập IP", "Enter IP"),
+                ButtonStyle::Choice {
+                    selected: self.local_address_edit.is_some(),
+                },
+            )
+            .clicked()
+        {
+            if self.local_address_edit.is_none() {
+                self.local_address_edit = Some(String::new());
+            } else {
+                self.local_address_edit = None;
+            }
+        }
+    }
+
+    pub(super) fn local_address_form(&mut self, ui: &mut Ui) {
+        let Some(address) = &mut self.local_address_edit else {
+            return;
+        };
+        let lang = self.config.language;
+        let mut submit = false;
+        ui.add_enabled_ui(self.local_lookup.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let field = ui.add(input_line(address, 166.0).hint_text("192.168.1.20:53317"));
+                submit = button(
+                    ui,
+                    Icon::Link,
+                    lang.text("Tìm thiết bị", "Find device"),
+                    ButtonStyle::Secondary,
+                )
+                .clicked()
+                    || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            });
+        });
+        if self.local_lookup.is_some() {
+            ui.spinner();
+        } else if submit {
+            use std::net::{Ipv4Addr, SocketAddr};
+            let raw = address.trim();
+            let endpoint = raw
+                .parse::<Ipv4Addr>()
+                .map(|ip| SocketAddr::new(ip.into(), crate::transfer::localsend::PORT))
+                .or_else(|_| raw.parse::<SocketAddr>());
+            match (endpoint, &self.local_send) {
+                (Ok(endpoint), Some(local)) if endpoint.is_ipv4() => {
+                    self.local_lookup = Some(local.find(&self.runtime, endpoint));
+                }
+                _ => self.report(anyhow::anyhow!(
+                    "{}",
+                    lang.text(
+                        "Nhập địa chỉ IPv4 của thiết bị.",
+                        "Enter the device’s IPv4 address."
+                    )
+                )),
+            }
         }
     }
 
@@ -227,11 +324,22 @@ impl App {
     pub(super) fn local_receive_panel(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         ui.separator();
-        if self.local_send.is_some() {
+        if let Some(local) = &self.local_send {
             ui.label(lang.text(
                 "Thiết bị cùng mạng có thể thấy Tranferit trong LocalSend.",
                 "Devices on the same network can discover Tranferit in LocalSend.",
             ));
+            let addresses = local.addresses();
+            if !addresses.is_empty() {
+                let details = addresses
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                ui.label(
+                    RichText::new(format!("LocalSend  {details}")).color(Palette::get(ui).muted),
+                );
+            }
             self.transfer_destination(ui);
         } else {
             self.local_send_unavailable(ui);

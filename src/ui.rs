@@ -290,6 +290,8 @@ struct App {
     local_target: Option<Peer>,
     local_pin: String,
     local_outgoing: Option<tokio::task::JoinHandle<Result<usize>>>,
+    local_address_edit: Option<String>,
+    local_lookup: Option<tokio::task::JoinHandle<Result<Peer>>>,
     speed: SpeedMeter,
     transfer_qr: Option<TransferQr>,
     transfer_mode: TransferMode,
@@ -298,6 +300,7 @@ struct App {
     folder_task: Option<tokio::task::JoinHandle<Result<String>>>,
     transfer_kind: Kind,
     new_share_kind: ShareKind,
+    editing_share: Option<usize>,
     note_draft: String,
     last_clipboard: Option<u64>,
     send_qr: Option<TransferQr>,
@@ -351,6 +354,8 @@ impl App {
             local_target: None,
             local_pin: String::new(),
             local_outgoing: None,
+            local_address_edit: None,
+            local_lookup: None,
             speed: SpeedMeter::default(),
             transfer_qr: None,
             transfer_mode: TransferMode::Receive,
@@ -359,6 +364,7 @@ impl App {
             folder_task: None,
             transfer_kind: Kind::File,
             new_share_kind: ShareKind::Media,
+            editing_share: None,
             note_draft: String::new(),
             last_clipboard: None,
             send_qr: None,
@@ -901,6 +907,10 @@ impl App {
                         RichText::new(format!("Tailscale IP  {tailscale_ip}")).color(palette.muted),
                     );
                 }
+                ui.label(RichText::new(lang.text(
+                    "Tailscale Funnel cung cấp liên kết HTTPS công khai. Người nhận dùng tên đăng nhập và mật khẩu để xem hoặc tải tệp.",
+                    "Tailscale Funnel provides a public HTTPS link. Recipients sign in with the sharing username and password to view or download files."
+                )).color(palette.muted));
                 ui.separator();
                 ui.label(lang.text("Địa chỉ trong mạng nội bộ", "Local network address"));
             }
@@ -985,13 +995,13 @@ impl App {
             ui.spacing_mut().item_spacing.y = 5.0;
             if ui.available_width() >= 665.0 {
                 ui.columns(2, |columns| {
-                    self.connection_options(&mut columns[0]);
-                    self.connection_identity(&mut columns[1]);
+                    self.connection_identity(&mut columns[0]);
+                    self.connection_options(&mut columns[1]);
                 });
             } else {
-                self.connection_options(ui);
-                ui.separator();
                 self.connection_identity(ui);
+                ui.separator();
+                self.connection_options(ui);
             }
             if self.config.lan && !self.config.https {
                 ui.label(
@@ -1001,12 +1011,6 @@ impl App {
                     ))
                     .color(palette.error),
                 );
-            }
-            if self.config.remote_sharing {
-                ui.label(RichText::new(lang.text(
-                    "Tailscale Funnel cung cấp liên kết HTTPS công khai. Người nhận dùng tên đăng nhập và mật khẩu để xem hoặc tải tệp.",
-                    "Tailscale Funnel provides a public HTTPS link. Recipients sign in with the sharing username and password to view or download files."
-                )).color(palette.muted));
             }
         });
     }
@@ -1382,6 +1386,7 @@ impl App {
                 }
                 if self.transfer_mode == TransferMode::Send {
                     self.local_target_picker(ui);
+                    self.local_discovery_actions(ui);
                 } else if ui
                     .selectable_label(self.local_destination, "LocalSend")
                     .pointer()
@@ -1392,6 +1397,7 @@ impl App {
             });
             self.local_receive_offer(ui);
             if self.transfer_mode == TransferMode::Send {
+                self.local_address_form(ui);
                 if let Some(peer) = self.local_target.clone() {
                     self.local_send_panel(ui, peer);
                     return;
@@ -1703,18 +1709,9 @@ impl App {
                 17.0,
             ));
             for change in [
-                lang.text(
-                    "Danh sách thư mục rộng hơn, với đường phân cách từng hàng.",
-                    "Wider shared folder list with row dividers.",
-                ),
-                lang.text(
-                    "Các ô chọn và tên máy chủ dễ theo dõi hơn trong tab Kết nối.",
-                    "Connection options and hostname controls are easier to scan.",
-                ),
-                lang.text(
-                    "Tailscale tự tiếp tục khi thiết bị được phê duyệt hoặc được cấp quyền Funnel.",
-                    "Tailscale continues after device approval or Funnel access is granted.",
-                ),
+                lang.text("LocalSend hỗ trợ phát hiện thiết bị trên nhiều bộ điều hợp mạng và tìm trực tiếp theo IP.", "LocalSend discovers devices on multiple network adapters and can search by IP."),
+                lang.text("Danh sách thư mục có chế độ chỉnh sửa mở ngay trong từng mục.", "Shared folders now have an editor that opens within each list item."),
+                lang.text("Sắp xếp lại tab Kết nối và rút gọn nhãn làm mới máy chủ trong khay.", "Reorganized Connection and shortened the tray refresh label."),
             ] {
                 ui.label(format!("• {change}"));
             }
@@ -1762,123 +1759,143 @@ impl App {
                 );
             }
             let mut remove = None;
-            let table_width = ui.available_width();
-            let table_left = ui.cursor().left();
-            let name_width = (table_width - 443.0).max(96.0);
             let folder_count = self.config.folders.len();
-            ui.spacing_mut().button_padding.x = 8.0;
-            egui::Grid::new("shared-folders")
-                .num_columns(5)
-                .min_row_height(16.0)
-                .spacing([8.0, 3.0])
-                .striped(false)
-                .show(ui, |ui| {
-                    if !self.config.folders.is_empty() {
-                        ui.label(title(lang.text("Tên URL", "URL name"), 13.0));
-                        ui.label(title(lang.text("Kiểu", "Type"), 13.0));
-                        ui.label(title(lang.text("Quyền", "Access"), 13.0));
-                        ui.label("");
-                        ui.label("");
-                        ui.end_row();
+            for (index, share) in self.config.folders.iter_mut().enumerate() {
+                let present = share.path.is_dir();
+                let active = present
+                    && self
+                        .server
+                        .as_ref()
+                        .is_none_or(|server| server.share_active(index));
+                let editable = active && self.server.is_none();
+                let expanded = editable && self.editing_share == Some(index);
+                let path = share.path.display().to_string();
+                let folder = share
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_else(|| share.path.to_string_lossy())
+                    .into_owned();
+                let status = if !present {
+                    lang.text("Không tìm thấy thư mục", "Folder unavailable")
+                } else if !active {
+                    lang.text("Chưa hoạt động", "Inactive share")
+                } else {
+                    if share.readonly {
+                        lang.text("Chỉ đọc", "Read-only")
+                    } else {
+                        lang.text("Đọc và ghi", "Read/write")
                     }
-                    for (index, share) in self.config.folders.iter_mut().enumerate() {
-                        let present = share.path.is_dir();
-                        let active = present
-                            && self
-                                .server
-                                .as_ref()
-                                .is_none_or(|server| server.share_active(index));
-                        let editable = active && self.server.is_none();
-                        let path = share.path.display().to_string();
-                        if editable {
-                            self.dirty |= ui
-                                .add(input_line(&mut share.name, name_width - 12.0).id_salt(index))
-                                .on_hover_text(&path)
-                                .changed();
-                        } else {
-                            ui.add_sized(
-                                [name_width, CONTROL_HEIGHT],
-                                egui::Label::new(title(format!("/{}", share.name), 15.0))
+                };
+                let details = if active {
+                    format!(
+                        "/{}  ·  {}  ·  {status}",
+                        share.name,
+                        share_kind_label(share.kind)
+                    )
+                } else {
+                    format!("/{}  ·  {status}", share.name)
+                };
+                ui.push_id(index, |ui| {
+                    let summary_width =
+                        (ui.available_width() - if editable { 244.0 } else { 122.0 }).max(130.0);
+                    ui.horizontal(|ui| {
+                        Icon::Folder.badge(ui, 34.0, palette.tint, palette.accent);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(summary_width - 44.0, 42.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(egui::Label::new(title(folder.as_str(), 15.0)).truncate())
+                                    .on_hover_text(&path);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(details).size(12.0).color(if active {
+                                            palette.muted
+                                        } else {
+                                            palette.error
+                                        }),
+                                    )
                                     .truncate(),
-                            )
-                            .on_hover_text(&path);
-                        }
-                        if editable {
-                            self.dirty |= share_kind(ui, ("kind", index), &mut share.kind);
-                            self.dirty |= aligned_checkbox(
-                                ui,
-                                &mut share.readonly,
-                                lang.text("Chỉ đọc", "Read-only"),
-                            )
-                            .changed();
-                            if button(
-                                ui,
-                                Icon::Folder,
-                                lang.text("Đổi thư mục", "Change folder"),
-                                ButtonStyle::Secondary,
-                            )
-                            .clicked()
-                            {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_title(lang.text("Đổi thư mục", "Change folder"))
-                                    .set_directory(&share.path)
-                                    .pick_folder()
-                                {
-                                    share.path = path;
-                                    self.dirty = true;
-                                }
-                            }
-                        } else if active {
-                            ui.label(share_kind_label(share.kind));
-                            ui.label(if share.readonly {
-                                lang.text("Chỉ đọc", "Read-only")
-                            } else {
-                                lang.text("Đọc/ghi", "Read/write")
-                            });
-                            ui.label("");
-                        } else {
-                            ui.label("");
-                            ui.label("");
-                            ui.label(
-                                RichText::new(if present {
-                                    lang.text("Chưa hoạt động", "Inactive share")
-                                } else {
-                                    lang.text("Mất thư mục", "Folder unavailable")
-                                })
-                                .color(palette.error),
-                            );
-                        }
-                        if ui
-                            .add_enabled(
-                                self.after_stop.is_none(),
-                                egui::Button::new(
-                                    RichText::new(lang.text("Bỏ chia sẻ", "Stop sharing"))
-                                        .color(palette.error),
+                                );
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.after_stop.is_none(),
+                                    egui::Button::new(
+                                        RichText::new(lang.text("Bỏ chia sẻ", "Stop sharing"))
+                                            .color(palette.error),
+                                    )
+                                    .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
                                 )
-                                .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
-                            )
-                            .pointer()
-                            .clicked()
-                        {
-                            remove = Some(index);
-                        }
-                        ui.end_row();
-                        ui.add_sized(
-                            [name_width, 16.0],
+                                .pointer()
+                                .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                            if editable
+                                && button(
+                                    ui,
+                                    Icon::Settings,
+                                    if expanded {
+                                        lang.text("Đóng", "Close")
+                                    } else {
+                                        lang.text("Chỉnh sửa", "Edit")
+                                    },
+                                    ButtonStyle::Choice { selected: expanded },
+                                )
+                                .clicked()
+                            {
+                                self.editing_share = if expanded { None } else { Some(index) };
+                            }
+                        });
+                    });
+                    ui.indent("path", |ui| {
+                        ui.add(
                             egui::Label::new(RichText::new(&path).size(11.0).color(palette.muted))
                                 .truncate(),
                         )
                         .on_hover_text(path);
-                        ui.end_row();
-                        if index + 1 < folder_count {
-                            ui.painter().hline(
-                                table_left..=table_left + table_width,
-                                ui.cursor().top() - 1.5,
-                                egui::Stroke::new(1.0_f32, palette.line),
-                            );
-                        }
+                    });
+                    if expanded {
+                        ui.indent("share-options", |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(lang.text("Tên URL", "URL name"));
+                                self.dirty |= ui.add(input_line(&mut share.name, 115.0)).changed();
+                                self.dirty |= share_kind(ui, "kind", &mut share.kind);
+                                self.dirty |= aligned_checkbox(
+                                    ui,
+                                    &mut share.readonly,
+                                    lang.text("Chỉ đọc", "Read-only"),
+                                )
+                                .changed();
+                                if button(
+                                    ui,
+                                    Icon::Folder,
+                                    lang.text("Đổi thư mục", "Change folder"),
+                                    ButtonStyle::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .set_title(lang.text("Đổi thư mục", "Change folder"))
+                                        .set_directory(&share.path)
+                                        .pick_folder()
+                                    {
+                                        share.path = path;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                        });
                     }
                 });
+                if index + 1 < folder_count {
+                    ui.separator();
+                }
+            }
             if let Some(index) = remove {
                 self.confirm_remove_share(index);
             }
@@ -1960,6 +1977,13 @@ impl App {
             }
         }
         self.config.folders.remove(index);
+        self.editing_share = self
+            .editing_share
+            .and_then(|editing| match editing.cmp(&index) {
+                std::cmp::Ordering::Less => Some(editing),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(editing - 1),
+            });
         self.dirty = true;
         self.save();
     }

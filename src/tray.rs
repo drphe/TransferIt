@@ -349,10 +349,7 @@ fn popup(hwnd: HWND, state: &State) -> Option<Action> {
                     MF_GRAYED
                 },
                 3,
-                lang.text(
-                    "Refresh — Khởi động lại máy chủ",
-                    "Refresh — Restart server",
-                ),
+                lang.text("Làm mới máy chủ", "Refresh server"),
             ),
             (MF_SEPARATOR, 0, ""),
             (MF_STRING, 4, lang.text("Thoát", "Quit")),
