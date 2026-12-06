@@ -1821,22 +1821,10 @@ impl App {
                 ),
                 17.0,
             ));
-            for change in [
-                lang.text(
-                    "Chặn mở thêm cửa sổ khi TranferIt đang chạy, kể cả trong khay hệ thống.",
-                    "Prevent a second launch while TranferIt is running, including in the tray.",
-                ),
-                lang.text(
-                    "Nhớ thiết bị LocalSend để tự nhận tệp ở lần gửi sau.",
-                    "Remember LocalSend devices to accept their next transfers automatically.",
-                ),
-                lang.text(
-                    "Hiển thị tên TranferIt trong ứng dụng và trên trang web.",
-                    "Show the name TranferIt in the desktop app and on the web.",
-                ),
-            ] {
-                ui.label(format!("• {change}"));
-            }
+            ui.label(lang.text(
+                "Sửa lỗi tìm thiết bị LocalSend khi phản hồi không kèm cổng hoặc giao thức.",
+                "Fix LocalSend discovery when the registration response omits the port and protocol.",
+            ));
         });
     }
 

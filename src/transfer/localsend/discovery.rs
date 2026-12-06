@@ -1,6 +1,7 @@
 use super::{Info, PORT, Peer, Shared, lan_address, peer_client};
 use anyhow::{Context, Result, bail, ensure};
 use if_addrs::{IfAddr, IfOperStatus};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -187,16 +188,13 @@ pub(super) async fn run(state: Arc<Shared>) {
 }
 
 async fn dial(state: &Shared, peer: &Peer) -> Result<()> {
-    let info = peer
-        .client(&state.identity)?
-        .post(peer.endpoint("register"))
-        .timeout(REGISTER_TIMEOUT)
-        .json(&state.info)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Info>()
-        .await?;
+    let info = registration(
+        state,
+        peer.addr,
+        &peer.info.protocol,
+        Some(&peer.info.fingerprint),
+    )
+    .await?;
     if peer
         .info
         .fingerprint
@@ -222,30 +220,128 @@ pub(super) async fn find_at(state: Arc<Shared>, endpoint: SocketAddr) -> Result<
 }
 
 async fn register_address(state: &Shared, endpoint: SocketAddr, scheme: &str) -> Result<Peer> {
-    let response = peer_client(&state.identity, scheme == "https", None)?
+    let info = registration(state, endpoint, scheme, None).await?;
+    state
+        .remember(endpoint.ip(), info, false)
+        .context("Invalid LocalSend device")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterResponse {
+    alias: String,
+    version: String,
+    device_model: Option<String>,
+    device_type: Option<String>,
+    #[serde(default)]
+    fingerprint: String,
+}
+
+async fn registration(
+    state: &Shared,
+    endpoint: SocketAddr,
+    scheme: &str,
+    expected_fingerprint: Option<&str>,
+) -> Result<Info> {
+    let response = peer_client(&state.identity, scheme == "https", expected_fingerprint)?
         .post(format!("{scheme}://{endpoint}{}/register", super::API))
         .timeout(REGISTER_TIMEOUT)
         .json(&state.info)
         .send()
         .await?
         .error_for_status()?;
-    let certificate = if scheme == "https" {
-        let der = response
-            .extensions()
-            .get::<reqwest::tls::TlsInfo>()
-            .and_then(reqwest::tls::TlsInfo::peer_certificate)
-            .context("Missing TLS certificate")?;
-        Some(format!("{:X}", Sha256::digest(der)))
-    } else {
-        None
+    let authenticated_fingerprint = match (scheme, expected_fingerprint) {
+        ("https", Some(pinned)) => Some(pinned.to_owned()),
+        ("https", None) => {
+            let der = response
+                .extensions()
+                .get::<reqwest::tls::TlsInfo>()
+                .and_then(reqwest::tls::TlsInfo::peer_certificate)
+                .context("Missing TLS certificate")?;
+            Some(format!("{:X}", Sha256::digest(der)))
+        }
+        _ => None,
     };
-    let mut info = response.json::<Info>().await?;
-    info.protocol = scheme.into();
-    info.port = endpoint.port();
-    if let Some(fingerprint) = certificate {
-        info.fingerprint = fingerprint;
+    let remote = response.json::<RegisterResponse>().await?;
+    // The v2 response omits the port and protocol. The connection already knows both.
+    Ok(Info {
+        alias: remote.alias,
+        version: remote.version,
+        device_model: remote.device_model,
+        device_type: remote.device_type,
+        fingerprint: authenticated_fingerprint.unwrap_or(remote.fingerprint),
+        port: endpoint.port(),
+        protocol: scheme.into(),
+        announce: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Log;
+    use crate::transfer::localsend::{Identity, LocalSend, tls};
+    use axum::{Json, Router, routing::post};
+    use std::net::TcpListener;
+    use tokio::runtime::Runtime;
+
+    #[test]
+    fn discovers_a_v2_peer_when_its_registration_response_omits_port_and_protocol() -> Result<()> {
+        let runtime = Runtime::new()?;
+        let root = tempfile::tempdir()?;
+        let local = LocalSend::start(
+            &runtime,
+            &root.path().join("local"),
+            "Local fixture".into(),
+            Log::default(),
+            None,
+        )?;
+        let identity = Identity::load(&root.path().join("remote"))?;
+        let fingerprint = format!("{:X}", Sha256::digest(identity.cert.as_ref()));
+        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        let endpoint = socket.local_addr()?;
+
+        runtime.block_on(async {
+            let router = Router::new().route(
+                "/api/localsend/v2/register",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "alias": "LocalSend phone",
+                        "version": "2.2",
+                        "deviceModel": "Test handset",
+                        "deviceType": "mobile",
+                        "download": false
+                    }))
+                }),
+            );
+            let server = axum_server::from_tcp(socket)?.acceptor(tls::Acceptor::new(&identity)?);
+            let task = tokio::spawn(server.serve(router.into_make_service()));
+            let announcement = Info {
+                alias: "Initial announcement".into(),
+                fingerprint: fingerprint.clone(),
+                port: endpoint.port(),
+                ..local.shared.info.clone()
+            };
+            let peer = local
+                .shared
+                .remember(endpoint.ip(), announcement, true)
+                .unwrap();
+            dial(&local.shared, &peer).await?;
+            let discovered = local.peers().into_iter().find(|peer| peer.addr == endpoint);
+            assert_eq!(discovered.unwrap().info.alias, "LocalSend phone");
+
+            let manual = find_at(local.shared.clone(), endpoint).await?;
+            assert_eq!(manual.addr, endpoint);
+            assert_eq!(manual.info.protocol, "https");
+            assert_eq!(manual.info.fingerprint, fingerprint);
+            assert!(
+                registration(&local.shared, endpoint, "https", Some(&"0".repeat(64)))
+                    .await
+                    .is_err()
+            );
+            task.abort();
+            Ok(())
+        })
     }
-    state
-        .remember(endpoint.ip(), info, false)
-        .context("Invalid LocalSend device")
 }
