@@ -1,6 +1,6 @@
 [package]
 name = "tranferit"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2024"
 
 [dependencies]
@@ -16,6 +16,7 @@ flate2 = "1"
 form_urlencoded = "1"
 futures-util = "0.3"
 getrandom = "0.4"
+http-body = "1"
 if-addrs = "0.15"
 mdns-sd = "0.22"
 mime_guess = "2"

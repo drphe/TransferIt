@@ -297,6 +297,71 @@ mod tests {
     use tokio::runtime::Runtime;
 
     #[test]
+    fn cloudflare_counts_ips_until_streams_disconnect_and_accepts_live_limit_changes() -> Result<()>
+    {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port().to_string();
+        drop(listener);
+        let runtime = Runtime::new()?;
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{"port":"{port}","user":"test","password":"test"}}"#
+        ))?;
+        assert_eq!(config.cloudflare_device_limit(), 10);
+        let server = Server::start(&config, &runtime, Log::default(), None)?;
+        let origin = server.cloudflare_origin(&runtime, 0, 1)?;
+        let (_, invitation) = server.screens.start(Scope::Internet, false)?;
+        let public = format!("http://{}", origin.addr);
+        let local = format!("http://{}", server.addr);
+
+        runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()?;
+            let load = |base: &str, ip: &str| {
+                client
+                    .get(format!("{base}/"))
+                    .basic_auth("test", Some("test"))
+                    .header("cf-connecting-ip", ip)
+                    .send()
+            };
+            let stream = client
+                .get(format!("{public}{}stream", invitation.path()))
+                .header("cf-connecting-ip", "192.0.2.1")
+                .send()
+                .await?;
+            assert_eq!(stream.status(), StatusCode::OK);
+            let denied = load(&public, "192.0.2.2").await?;
+            assert_eq!(denied.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(denied.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(
+                load(&public, "::ffff:192.0.2.1").await?.status(),
+                StatusCode::OK
+            );
+            assert_eq!(load(&local, "192.0.2.2").await?.status(), StatusCode::OK);
+            origin.set_device_limit(2);
+            assert_eq!(load(&public, "192.0.2.2").await?.status(), StatusCode::OK);
+            origin.set_device_limit(1);
+            assert_eq!(
+                load(&public, "192.0.2.2").await?.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if load(&public, "192.0.2.2").await?.status() == StatusCode::OK {
+                        return Ok::<_, reqwest::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            })
+            .await??;
+            Ok(())
+        })
+    }
+
+    #[test]
     fn screens_are_scoped_to_the_chosen_network_until_the_share_stops() -> Result<()> {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = socket.local_addr()?.port().to_string();
@@ -310,7 +375,7 @@ mod tests {
         };
         let log = Log::default();
         let server = Server::start(&config, &runtime, log.clone(), None)?;
-        let origin = server.cloudflare_origin(&runtime, 0)?;
+        let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         let (feed, invitation) = server.screens.start(Scope::Internet, true)?;
         assert!(
             (599..=600).contains(

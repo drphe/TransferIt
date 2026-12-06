@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "tranferit"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3919,6 +3919,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
+ "http-body",
  "if-addrs",
  "image",
  "mdns-sd",

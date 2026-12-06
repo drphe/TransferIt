@@ -1,6 +1,8 @@
+mod cloudflare_limits;
 pub(crate) mod local_tls;
 mod traffic;
 
+use cloudflare_limits::Limits;
 use traffic::Traffic;
 pub use traffic::TrafficTotals;
 
@@ -21,7 +23,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 use tokio::runtime::Runtime;
@@ -323,10 +325,27 @@ async fn serve(
 }
 
 async fn serve_cloudflare(
-    State(state): State<Arc<Service>>,
+    State((state, limits)): State<(Arc<Service>, Arc<Limits>)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
+    let client = request
+        .headers()
+        .get("cf-connecting-ip")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .unwrap_or_else(|| peer.ip());
+    let Some(permit) = limits.admit(client, Instant::now()) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [
+                (header::RETRY_AFTER, "1"),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            "Cloudflare sharing is busy. Try again shortly.",
+        )
+            .into_response();
+    };
     let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy();
     let is_screen = path.starts_with(crate::screen::PREFIX);
     let mut response =
@@ -342,12 +361,6 @@ async fn serve_cloudflare(
             )
                 .into_response()
         } else {
-            let client = request
-                .headers()
-                .get("cf-connecting-ip")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<IpAddr>().ok())
-                .unwrap_or_else(|| peer.ip());
             logged_response(&state, client, crate::screen::Scope::Internet, request).await
         };
     response.headers_mut().insert(
@@ -358,7 +371,7 @@ async fn serve_cloudflare(
             "private, no-store"
         }),
     );
-    response
+    permit.hold_while_sending(response)
 }
 
 async fn logged_response(
@@ -775,13 +788,19 @@ impl Server {
         })
     }
 
-    pub fn cloudflare_origin(&self, runtime: &Runtime, port: u16) -> Result<CloudflareOrigin> {
+    pub fn cloudflare_origin(
+        &self,
+        runtime: &Runtime,
+        port: u16,
+        devices: u16,
+    ) -> Result<CloudflareOrigin> {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let addr = socket.local_addr()?;
         socket.set_nonblocking(true)?;
+        let limits = Limits::new(devices);
         let router = Router::new()
             .fallback(serve_cloudflare)
-            .with_state(self.service.clone());
+            .with_state((self.service.clone(), limits.clone()));
         let handle = Handle::new();
         let server_handle = handle.clone();
         let acceptor = self.traffic.clone();
@@ -800,7 +819,11 @@ impl Server {
                 log.add(format_args!("Cloudflare Tunnel · {error}"));
             }
         });
-        Ok(CloudflareOrigin { addr, handle })
+        Ok(CloudflareOrigin {
+            addr,
+            handle,
+            limits,
+        })
     }
 
     pub fn traffic_totals(&self) -> TrafficTotals {
@@ -862,6 +885,13 @@ impl Server {
 pub struct CloudflareOrigin {
     pub addr: SocketAddr,
     handle: Handle<SocketAddr>,
+    limits: Arc<Limits>,
+}
+
+impl CloudflareOrigin {
+    pub fn set_device_limit(&self, devices: u16) {
+        self.limits.set_devices(devices);
+    }
 }
 
 impl Drop for CloudflareOrigin {
@@ -941,7 +971,7 @@ mod tests {
         assert!(request("/documents/")?.contains("· TranferIt</title>"));
         assert!(request("/")?.contains("<title>TranferIt ·"));
 
-        let origin = server.cloudflare_origin(&runtime, 0)?;
+        let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         let read_public = || {
             runtime.block_on(async {
                 Ok::<_, anyhow::Error>(
@@ -1008,7 +1038,7 @@ mod tests {
             ..Config::default()
         };
         let server = Server::start(&config, &runtime, Log::default(), None)?;
-        let origin = server.cloudflare_origin(&runtime, 0)?;
+        let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         assert!(origin.addr.ip().is_loopback());
         runtime.block_on(async {
             let client = reqwest::Client::builder()

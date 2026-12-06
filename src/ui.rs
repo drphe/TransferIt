@@ -288,6 +288,7 @@ struct App {
     tunnel_status: TunnelStatus,
     cloudflare_dialog: bool,
     cloudflare_token_edit: String,
+    cloudflare_devices_edit: u16,
     local_send: Option<LocalSend>,
     local_attempted: bool,
     local_destination: bool,
@@ -341,6 +342,7 @@ impl App {
             config.local_name = Config::default().local_name;
         }
         let local_name_edit = config.local_name.clone();
+        let cloudflare_devices_edit = config.cloudflare_device_limit();
         #[cfg(windows)]
         let (received_sender, received_files) = mpsc::channel();
         Self {
@@ -359,6 +361,7 @@ impl App {
             tunnel_status: TunnelStatus::Off,
             cloudflare_dialog: false,
             cloudflare_token_edit: String::new(),
+            cloudflare_devices_edit,
             local_send: None,
             local_attempted: false,
             local_destination: false,
@@ -822,12 +825,14 @@ impl App {
         }
         let lang = self.config.language;
         let mut open = true;
+        let frame = Frame::window(&ctx.style()).inner_margin(Margin::symmetric(20, 16));
         egui::Window::new("Cloudflare Tunnel")
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
             .default_width(472.0)
+            .frame(frame)
             .show(ctx, |ui| {
                 ui.add_enabled_ui(self.tunnel.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -922,6 +927,26 @@ impl App {
                         ));
                     }
                 });
+                ui.add_space(6.0);
+                control_row(ui, |ui| {
+                    let label = ui.label(lang.text(
+                        "Số thiết bị tối đa cùng kết nối",
+                        "Maximum simultaneous devices",
+                    ));
+                    ui.add(
+                        egui::DragValue::new(&mut self.cloudflare_devices_edit)
+                            .range(1..=crate::config::MAX_CLOUDFLARE_DEVICES)
+                            .max_decimals(0),
+                    )
+                    .labelled_by(label.id);
+                });
+                ui.label(
+                    RichText::new(lang.text(
+                        "Tính theo IP công khai đang tải hoặc xem. Mặc định 10.",
+                        "Counts active downloads and viewers by public IP. Default 10.",
+                    ))
+                    .color(Palette::get(ui).muted),
+                );
                 if button(
                     ui,
                     Icon::Save,
@@ -941,8 +966,16 @@ impl App {
                             }
                         }
                     }
-                    self.save();
-                    self.cloudflare_dialog = false;
+                    let previous = self.config.cloudflare_max_devices;
+                    self.config.cloudflare_max_devices = self.cloudflare_devices_edit;
+                    if self.save() {
+                        if let Some(tunnel) = &self.tunnel {
+                            tunnel.set_device_limit(self.config.cloudflare_device_limit());
+                        }
+                        self.cloudflare_dialog = false;
+                    } else {
+                        self.config.cloudflare_max_devices = previous;
+                    }
                 }
             });
         self.cloudflare_dialog &= open;
@@ -1153,6 +1186,7 @@ impl App {
         )
         .clicked()
         {
+            self.cloudflare_devices_edit = self.config.cloudflare_device_limit();
             self.cloudflare_dialog = true;
         }
     }
@@ -1831,8 +1865,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Chụp màn hình bằng Windows Graphics Capture khi có hỗ trợ, và tự xoay hình khi xem toàn màn hình.",
-                "Use Windows Graphics Capture when available and adapt fullscreen orientation to the shared display.",
+                "Giới hạn thiết bị và tốc độ yêu cầu cho chia sẻ qua Cloudflare.",
+                "Limit simultaneous devices and request rates for Cloudflare sharing.",
             ));
         });
     }

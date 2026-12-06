@@ -38,7 +38,7 @@ pub struct Tunnel {
     child: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
-    _origin: CloudflareOrigin,
+    origin: CloudflareOrigin,
     _files: tempfile::TempDir,
     events: mpsc::Receiver<Event>,
 }
@@ -60,12 +60,14 @@ impl Tunnel {
                 ))?),
             ),
         };
-        let origin = server.cloudflare_origin(runtime, port).with_context(|| {
-            lang.text(
-                "Không mở được cổng Cloudflare nội bộ",
-                "Could not open the local Cloudflare port",
-            )
-        })?;
+        let origin = server
+            .cloudflare_origin(runtime, port, config.cloudflare_device_limit())
+            .with_context(|| {
+                lang.text(
+                    "Không mở được cổng Cloudflare nội bộ",
+                    "Could not open the local Cloudflare port",
+                )
+            })?;
         let files = tempfile::tempdir()?;
         let program = executable(&files)?;
         let empty_config = files.path().join("config.yml");
@@ -131,7 +133,7 @@ impl Tunnel {
             child,
             #[cfg(windows)]
             _job: job,
-            _origin: origin,
+            origin,
             _files: files,
             events,
         })
@@ -139,6 +141,10 @@ impl Tunnel {
 
     pub fn next(&self) -> std::result::Result<Event, mpsc::TryRecvError> {
         self.events.try_recv()
+    }
+
+    pub fn set_device_limit(&self, devices: u16) {
+        self.origin.set_device_limit(devices);
     }
 }
 

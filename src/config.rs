@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const MAX_CLOUDFLARE_DEVICES: u16 = 100;
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
@@ -20,6 +22,7 @@ pub struct Config {
     pub start_server_on_launch: Option<bool>,
     pub https: bool,
     pub cloudflare_sharing: bool,
+    pub cloudflare_max_devices: u16,
     pub tunnel_mode: TunnelMode,
     pub tunnel_hostname: String,
     pub user: String,
@@ -107,6 +110,7 @@ impl Default for Config {
             start_server_on_launch: Some(false),
             https: false,
             cloudflare_sharing: false,
+            cloudflare_max_devices: 10,
             tunnel_mode: TunnelMode::Quick,
             tunnel_hostname: String::new(),
             user: "admin".into(),
@@ -176,6 +180,10 @@ fn migrate_data_dir(base: &Path) -> Result<PathBuf> {
 }
 
 impl Config {
+    pub fn cloudflare_device_limit(&self) -> u16 {
+        self.cloudflare_max_devices.clamp(1, MAX_CLOUDFLARE_DEVICES)
+    }
+
     pub fn hostname(&self) -> Result<Option<String>> {
         if !self.lan {
             return Ok(None);
