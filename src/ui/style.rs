@@ -166,6 +166,7 @@ pub(super) enum Icon {
     Refresh,
     Play,
     Stop,
+    Close,
     Save,
     Plus,
     Sun,
@@ -281,6 +282,10 @@ impl Icon {
             Self::Copy => {
                 outline(8., 8., 20., 21., 2);
                 line(&[(4., 16.), (4., 4.), (16., 4.)]);
+            }
+            Self::Close => {
+                line(&[(6., 6.), (18., 18.)]);
+                line(&[(18., 6.), (6., 18.)]);
             }
             Self::Refresh => {
                 line(&[(20., 4.), (20., 9.), (15., 9.)]);

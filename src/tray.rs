@@ -32,6 +32,7 @@ use winreg::{
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MiniWebDAV Rust";
+const TRAY_CLASS: &str = "TranferitTray";
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SHOW_RECEIVED_MESSAGE: u32 = WM_APP + 2;
 
@@ -131,13 +132,19 @@ pub fn icon_data() -> Result<egui::IconData> {
     })
 }
 
+pub fn is_running() -> bool {
+    // Detect older releases that already own the tray but precede the desktop lock.
+    let class = wide(TRAY_CLASS);
+    unsafe { !FindWindowW(class.as_ptr(), ptr::null()).is_null() }
+}
+
 impl Tray {
     pub fn new(
         main: HWND,
         lang: Language,
         callback: impl Fn(Action) -> bool + 'static,
     ) -> Result<Self> {
-        let class = wide("TranferitTray");
+        let class = wide(TRAY_CLASS);
         // Win32 receives callbacks on the same UI thread. Tray owns their state.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -303,9 +310,9 @@ fn show_next_received(hwnd: HWND, state: &State) {
     set_notification_text(
         &mut data.szInfoTitle,
         if path.is_dir() {
-            lang.text("Tranferit · Đã nhận thư mục", "Tranferit · Folder received")
+            lang.text("TranferIt · Đã nhận thư mục", "TranferIt · Folder received")
         } else {
-            lang.text("Tranferit · Đã nhận tệp", "Tranferit · File received")
+            lang.text("TranferIt · Đã nhận tệp", "TranferIt · File received")
         },
     );
     set_notification_text(

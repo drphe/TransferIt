@@ -24,10 +24,14 @@ pub(super) fn paths(lan: bool, hostname: Option<&str>) -> Result<(PathBuf, PathB
     // Keep the identity stable for each address set, including across app restarts.
     let cache_key = names.join("_").replace(':', "-");
     let cache = crate::config::data_dir()?.join("local-https");
-    identity(&cache, &cache_key, names)
+    identity(&cache, &cache_key, CertificateParams::new(names)?)
 }
 
-fn identity(cache: &Path, cache_key: &str, names: Vec<String>) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn identity(
+    cache: &Path,
+    cache_key: &str,
+    mut params: CertificateParams,
+) -> Result<(PathBuf, PathBuf)> {
     let directory = cache.join(cache_key);
     let cert = directory.join("cert.pem");
     let key = directory.join("key.pem");
@@ -37,7 +41,6 @@ fn identity(cache: &Path, cache_key: &str, names: Vec<String>) -> Result<(PathBu
 
     fs::create_dir_all(cache)?;
     let staging = tempfile::tempdir_in(cache)?;
-    let mut params = CertificateParams::new(names)?;
     let now = OffsetDateTime::now_utc();
     params.not_before = now - Duration::days(1);
     params.not_after = now + Duration::days(365 * 50);

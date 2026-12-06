@@ -109,7 +109,7 @@ impl Tunnel {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error).context("Could not attach cloudflared to Tranferit");
+                return Err(error).context("Could not attach cloudflared to TranferIt");
             }
         };
         let stderr = child.stderr.take().expect("cloudflared stderr pipe");
@@ -319,7 +319,7 @@ fn job_for(child: &Child) -> std::io::Result<std::os::windows::io::OwnedHandle> 
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
-    // Keep the connector's lifetime tied to Tranferit even if Windows ends the app.
+    // Keep the connector's lifetime tied to TranferIt even if Windows ends the app.
     unsafe {
         let raw = CreateJobObjectW(ptr::null(), ptr::null());
         if raw.is_null() {

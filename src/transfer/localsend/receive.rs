@@ -1,7 +1,7 @@
-use super::{Accepted, FileInfo, Prepare, Shared, hex_sha256};
+use super::{Accepted, FileInfo, Prepare, Shared, hex_sha256, tls::ClientCertificate};
 use crate::transfer::{IDLE_TIMEOUT, MAX_BYTES, folders, verify_folder};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{ConnectInfo, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -27,6 +27,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(900);
 pub(super) struct Incoming {
     pub destination: Option<PathBuf>,
     pub session: Option<Session>,
+    pub remembered: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -37,12 +38,14 @@ pub struct Offer {
     pub count: usize,
     pub bytes: u64,
     pub names: Vec<String>,
+    pub can_remember: bool,
 }
 
 pub(super) struct Session {
     offer: Offer,
     expires: Instant,
     destination: PathBuf,
+    certificate: Option<String>,
     approval: Option<oneshot::Sender<bool>>,
     approved: bool,
     files: BTreeMap<String, File>,
@@ -73,25 +76,28 @@ impl Incoming {
         session.approval.is_some().then(|| session.offer.clone())
     }
 
-    pub fn decide(&mut self, id: &str, allow: bool) {
-        if let Some(session) = self
+    pub fn decide(&mut self, id: &str, allow: bool, remember: bool) -> Option<(String, String)> {
+        self.expire();
+        let session = self
             .session
             .as_mut()
-            .filter(|session| session.offer.id == id)
-        {
-            if let Some(approval) = session.approval.take() {
-                session.approved = approval.send(allow).is_ok() && allow;
-                if session.approved {
-                    session.expires = Instant::now() + UPLOAD_TIMEOUT;
-                }
-            }
+            .filter(|session| session.offer.id == id)?;
+        let approval = session.approval.take()?;
+        session.approved = approval.send(allow).is_ok() && allow;
+        if session.approved {
+            session.expires = Instant::now() + UPLOAD_TIMEOUT;
         }
+        if session.approved && session.offer.can_remember && remember {
+            return Some((session.certificate.clone()?, session.offer.alias.clone()));
+        }
+        None
     }
 }
 
 pub(super) async fn prepare(
     State(state): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(ClientCertificate(certificate)): Extension<ClientCertificate>,
     Json(prepare): Json<Prepare>,
 ) -> Result<Response, StatusCode> {
     if !super::lan_address(peer.ip()) {
@@ -139,7 +145,9 @@ pub(super) async fn prepare(
         .filter(|c| !c.is_control())
         .take(64)
         .collect();
-    let (approval, decision) = oneshot::channel();
+    let can_remember = certificate
+        .as_ref()
+        .is_some_and(|fingerprint| fingerprint.eq_ignore_ascii_case(&prepare.info.fingerprint));
     let accepted = Accepted {
         session_id: id.clone(),
         files: files
@@ -147,13 +155,23 @@ pub(super) async fn prepare(
             .map(|(id, file)| (id.clone(), file.token.clone()))
             .collect(),
     };
-    {
+    let decision = {
         let mut incoming = state.incoming.lock().unwrap();
         incoming.expire();
         if incoming.session.is_some() {
             return Err(StatusCode::CONFLICT);
         }
         let destination = incoming.destination.clone().ok_or(StatusCode::FORBIDDEN)?;
+        let approved = can_remember
+            && certificate
+                .as_ref()
+                .is_some_and(|fingerprint| incoming.remembered.contains(fingerprint));
+        let (approval, decision) = if approved {
+            (None, None)
+        } else {
+            let (approval, decision) = oneshot::channel();
+            (Some(approval), Some(decision))
+        };
         incoming.session = Some(Session {
             offer: Offer {
                 id: id.clone(),
@@ -166,14 +184,25 @@ pub(super) async fn prepare(
                     .take(4)
                     .map(|file| file.info.file_name.clone())
                     .collect(),
+                can_remember,
             },
-            expires: Instant::now() + APPROVAL_TIMEOUT,
+            expires: Instant::now()
+                + if approved {
+                    UPLOAD_TIMEOUT
+                } else {
+                    APPROVAL_TIMEOUT
+                },
             destination,
-            approval: Some(approval),
-            approved: false,
+            certificate,
+            approval,
+            approved,
             files,
         });
-    }
+        decision
+    };
+    let Some(decision) = decision else {
+        return Ok(Json(accepted).into_response());
+    };
     if matches!(
         tokio::time::timeout(APPROVAL_TIMEOUT, decision).await,
         Ok(Ok(true))
@@ -202,6 +231,7 @@ pub(super) struct Upload {
 pub(super) async fn upload(
     State(state): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(ClientCertificate(certificate)): Extension<ClientCertificate>,
     Query(upload): Query<Upload>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
@@ -215,6 +245,7 @@ pub(super) async fn upload(
                 session.approved
                     && session.offer.id == upload.session_id
                     && session.offer.ip == peer.ip()
+                    && session.certificate == certificate
             })
             .ok_or(StatusCode::FORBIDDEN)?;
         let file = session
@@ -371,11 +402,14 @@ pub(super) struct Cancel {
 pub(super) async fn cancel(
     State(state): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(ClientCertificate(certificate)): Extension<ClientCertificate>,
     Query(cancel): Query<Cancel>,
 ) -> StatusCode {
     let mut incoming = state.incoming.lock().unwrap();
     if incoming.session.as_ref().is_some_and(|session| {
-        session.offer.id == cancel.session_id && session.offer.ip == peer.ip()
+        session.offer.id == cancel.session_id
+            && session.offer.ip == peer.ip()
+            && session.certificate == certificate
     }) {
         incoming.session = None;
         StatusCode::OK

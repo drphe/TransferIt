@@ -1,4 +1,4 @@
-mod local_tls;
+pub(crate) mod local_tls;
 mod traffic;
 
 use traffic::Traffic;
@@ -916,6 +916,8 @@ mod tests {
         assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
         assert!(request("/archived/")?.starts_with("HTTP/1.1 404"));
         assert!(request("/documents/")?.contains("Thư viện tài liệu"));
+        assert!(request("/documents/")?.contains("· TranferIt</title>"));
+        assert!(request("/")?.contains("<title>TranferIt ·"));
 
         let origin = server.cloudflare_origin(&runtime, 0)?;
         let read_public = || {

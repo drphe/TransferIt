@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use std::{env, fs};
 use tokio::runtime::Runtime;
 
-const APP_NAME: &str = "Tranferit";
+const APP_NAME: &str = "TranferIt";
 
 fn main() {
     if let Err(error) = run() {
@@ -31,14 +31,13 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let runtime = Runtime::new()?;
     let mut args = env::args_os().skip(1);
     let Some(mode) = args.next() else {
-        return ui::launch(runtime, false);
+        return launch_desktop(false);
     };
     if mode == "--tray" && cfg!(windows) {
         ensure!(args.next().is_none(), "--tray không nhận tham số");
-        return ui::launch(runtime, true);
+        return launch_desktop(true);
     }
     ensure!(
         mode == "--serve",
@@ -47,6 +46,40 @@ fn run() -> Result<()> {
     let path = args.next().context("Thiếu đường dẫn cấu hình JSON")?;
     ensure!(args.next().is_none(), "Chỉ cần một đường dẫn cấu hình");
     let config = serde_json::from_slice(&fs::read(path)?)?;
+    let runtime = Runtime::new()?;
     let server = server::Server::start(&config, &runtime, server::Log::default(), None)?;
     server.finished.recv()?
+}
+
+fn launch_desktop(in_tray: bool) -> Result<()> {
+    let directory = config::data_dir()?;
+    fs::create_dir_all(&directory)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("desktop.lock"))?;
+    let running = match lock.try_lock() {
+        Ok(()) => false,
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    };
+    #[cfg(windows)]
+    let running = running || tray::is_running();
+    if running {
+        let lang = config::Config::load()
+            .map(|config| config.language)
+            .unwrap_or_default();
+        let message = if cfg!(windows) {
+            lang.text(
+                "TranferIt đang chạy. Hãy mở cửa sổ từ biểu tượng TranferIt trong khay hệ thống.",
+                "TranferIt is already running. Open it from the TranferIt icon in the system tray.",
+            )
+        } else {
+            lang.text("TranferIt đang chạy.", "TranferIt is already running.")
+        };
+        anyhow::bail!("{message}");
+    }
+    ui::launch(Runtime::new()?, in_tray)
 }

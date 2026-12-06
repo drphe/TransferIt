@@ -50,6 +50,9 @@ pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
             if app.config.start_server_on_launch.unwrap_or(start_in_tray) && app.notice.is_none() {
                 app.toggle_server();
             }
+            if !app.config.local_send_devices.is_empty() && app.config.transfer_dir.is_dir() {
+                app.ensure_local_send();
+            }
             #[cfg(windows)]
             let app = {
                 match crate::tray::restore_autostart() {
@@ -178,8 +181,8 @@ impl Page {
                 "Customize appearance and startup behavior.",
             ),
             Self::About => lang.text(
-                "Tác giả và phiên bản Tranferit.",
-                "Author and Tranferit version.",
+                "Tác giả và phiên bản TranferIt.",
+                "Author and TranferIt version.",
             ),
         }
     }
@@ -280,6 +283,7 @@ struct App {
     local_attempted: bool,
     local_destination: bool,
     local_dialog: bool,
+    local_remember_offer: Option<(String, bool)>,
     local_target: Option<Peer>,
     local_pin: String,
     local_outgoing: Option<tokio::task::JoinHandle<Result<usize>>>,
@@ -348,6 +352,7 @@ impl App {
             local_attempted: false,
             local_destination: false,
             local_dialog: false,
+            local_remember_offer: None,
             local_target: None,
             local_pin: String::new(),
             local_outgoing: None,
@@ -1275,8 +1280,8 @@ impl App {
             );
             ui.label(
                 RichText::new(lang.text(
-                    "Chọn cách hiển thị cho cửa sổ Tranferit.",
-                    "Choose how the Tranferit window looks.",
+                    "Chọn cách hiển thị cho cửa sổ TranferIt.",
+                    "Choose how the TranferIt window looks.",
                 ))
                 .color(palette.muted),
             );
@@ -1341,8 +1346,8 @@ impl App {
                 }
                 ui.label(
                     RichText::new(lang.text(
-                        "Mở Tranferit trong khay hệ thống khi đăng nhập Windows.",
-                        "Open Tranferit in the system tray when you sign in to Windows.",
+                        "Mở TranferIt trong khay hệ thống khi đăng nhập Windows.",
+                        "Open TranferIt in the system tray when you sign in to Windows.",
                     ))
                     .color(palette.muted),
                 );
@@ -1360,8 +1365,8 @@ impl App {
                 .checkbox(
                     &mut start,
                     lang.text(
-                        "Tự khởi động máy chủ khi mở Tranferit",
-                        "Start the server when Tranferit opens",
+                        "Tự khởi động máy chủ khi mở TranferIt",
+                        "Start the server when TranferIt opens",
                     ),
                 )
                 .pointer()
@@ -1405,6 +1410,7 @@ impl App {
                 .color(palette.muted),
             );
         });
+        self.remembered_devices_settings(ui);
     }
 
     fn active_transfer_qr(&self) -> Option<&TransferQr> {
@@ -1817,16 +1823,16 @@ impl App {
             ));
             for change in [
                 lang.text(
-                    "Chuyển dữ liệu ứng dụng sang thư mục Tranferit.",
-                    "Move application data to the Tranferit folder.",
+                    "Chặn mở thêm cửa sổ khi TranferIt đang chạy, kể cả trong khay hệ thống.",
+                    "Prevent a second launch while TranferIt is running, including in the tray.",
                 ),
                 lang.text(
-                    "Tạm ngừng và bật lại từng thư mục chia sẻ.",
-                    "Pause and resume individual shared folders.",
+                    "Nhớ thiết bị LocalSend để tự nhận tệp ở lần gửi sau.",
+                    "Remember LocalSend devices to accept their next transfers automatically.",
                 ),
                 lang.text(
-                    "Chọn thiết bị trong cửa sổ LocalSend, với mã QR là chế độ gửi mặc định.",
-                    "Choose a device in the LocalSend window, with QR as the default send mode.",
+                    "Hiển thị tên TranferIt trong ứng dụng và trên trang web.",
+                    "Show the name TranferIt in the desktop app and on the web.",
                 ),
             ] {
                 ui.label(format!("• {change}"));

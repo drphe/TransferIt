@@ -3901,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "tranferit"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3936,7 +3936,9 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
+ "tower-http",
  "unicode-normalization",
  "webbrowser",
  "windows-sys 0.61.2",

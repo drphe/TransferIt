@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -24,6 +25,7 @@ pub struct Config {
     pub user: String,
     pub password: String,
     pub transfer_dir: PathBuf,
+    pub local_send_devices: BTreeMap<String, String>,
     pub folders: Vec<Share>,
 }
 
@@ -110,6 +112,7 @@ impl Default for Config {
             user: "admin".into(),
             password: String::new(),
             transfer_dir: PathBuf::new(),
+            local_send_devices: BTreeMap::new(),
             folders: Vec::new(),
         }
     }
@@ -127,7 +130,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
 }
 
 fn migrate_data_dir(base: &Path) -> Result<PathBuf> {
-    let target = base.join(crate::APP_NAME);
+    let target = base.join("Tranferit");
     let legacy = base.join("MiniWebDAV");
     if target.is_dir() || !legacy.try_exists()? {
         return Ok(target);

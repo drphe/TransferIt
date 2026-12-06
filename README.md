@@ -1,6 +1,6 @@
-# Tranferit
+# TranferIt
 
-Tranferit là ứng dụng desktop chia sẻ thư mục và truyền tệp qua mã QR. Tải ứng dụng và mở trực tiếp. [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe)
+TranferIt là ứng dụng desktop chia sẻ thư mục và truyền tệp qua mã QR. Tải ứng dụng và mở trực tiếp. [Tranferit-x64.exe cho Windows x64](Tranferit-x64.exe)
 
 Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fballiano/drivecraft).
 
@@ -10,19 +10,21 @@ Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fbal
 2. Trong **Kết nối**, nhập tên đăng nhập, mật khẩu và cổng rồi bấm **Khởi động**. Cổng mặc định là `5005`.
 3. Bấm **Mở** để mở địa chỉ máy chủ đang hiển thị bằng trình duyệt mặc định. **Sao chép URL** và **Sao chép IP** hiện phản hồi khi địa chỉ đã vào clipboard. Ví dụ với cổng `8080`, các thư mục tên `music`, `video` và `ebooks` xuất hiện tại `http://IP:8080/music/`, `http://IP:8080/video/` và `http://IP:8080/ebooks/`.
 
-Cửa sổ mở với chiều cao 640 px ở tỷ lệ hiển thị 100% và có thể thu gọn thêm theo vùng làm việc của Windows. Bên trái nút **Refresh**, **↑** là tốc độ máy chủ gửi và **↓** là tốc độ máy chủ nhận. Đồng hồ cập nhật khoảng một giây một lần và chọn đơn vị B/s, KB/s, MB/s hoặc GB/s theo lưu lượng của Tranferit.
+Cửa sổ mở với chiều cao 640 px ở tỷ lệ hiển thị 100% và có thể thu gọn thêm theo vùng làm việc của Windows. Bên trái nút **Refresh**, **↑** là tốc độ máy chủ gửi và **↓** là tốc độ máy chủ nhận. Đồng hồ cập nhật khoảng một giây một lần và chọn đơn vị B/s, KB/s, MB/s hoặc GB/s theo lưu lượng của TranferIt.
 
-Trong **Thư mục chia sẻ**, bấm **Ngừng chia sẻ** để tạm ẩn một thư mục khỏi máy chủ và giữ mục đó trong danh sách. Bấm **Chia sẻ lại** để mở lại địa chỉ cũ. Thay đổi có hiệu lực ngay khi máy chủ đang chạy và được lưu cho lần mở sau. Máy chủ bỏ qua thư mục bị lỗi khi khởi động và ghi lý do vào **Nhật ký**. Mục bị lỗi chỉ có nút **Bỏ chia sẻ**. Tranferit hỏi xác nhận trước khi gỡ mục khỏi danh sách và giữ nguyên tệp trên máy.
+Trong **Thư mục chia sẻ**, bấm **Ngừng chia sẻ** để tạm ẩn một thư mục khỏi máy chủ và giữ mục đó trong danh sách. Bấm **Chia sẻ lại** để mở lại địa chỉ cũ. Thay đổi có hiệu lực ngay khi máy chủ đang chạy và được lưu cho lần mở sau. Máy chủ bỏ qua thư mục bị lỗi khi khởi động và ghi lý do vào **Nhật ký**. Mục bị lỗi chỉ có nút **Bỏ chia sẻ**. TranferIt hỏi xác nhận trước khi gỡ mục khỏi danh sách và giữ nguyên tệp trên máy.
 
 ### Truyền tệp giữa máy tính và điện thoại
 
 Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Mở **Truyền tệp**, chọn **Gửi** hoặc **Nhận** trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Sau khi kết nối, bạn có thể chuyển loại ngay ở một trong hai thiết bị và cả hai giao diện sẽ cập nhật.
 
 - **Tệp** cho phép gửi một hoặc nhiều tệp. Chọn thư mục lưu trên máy tính trước khi nhận. Mỗi tệp gửi từ điện thoại tối đa 2 GB. Nhấp vào thông báo Windows để mở thư mục lưu.
-- **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, Tranferit lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
+- **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, TranferIt lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
 - **Ghi chú** đồng bộ khi gõ, tối đa 256 KB. Nút **Gửi bảng nhớ tạm** nằm dưới ô nhập. Nếu trình duyệt cần thao tác thủ công, bấm nút rồi dùng lệnh **Dán** trên điện thoại, hoặc bấm **Sao chép vào bảng nhớ tạm** khi nhận.
 
-Tranferit xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để nhận, chọn thư mục lưu và xác nhận yêu cầu trên máy tính. Khi bấm **Gửi**, ứng dụng hiển thị mã QR theo mặc định. Bấm **LocalSend** để mở cửa sổ chọn thiết bị, **Quét lại** hoặc **Nhập IP**. Chọn thiết bị để chuyển sang gửi qua LocalSend, hoặc chọn **Dùng mã QR** để quay lại. Bấm vùng gửi để mở hộp chọn hoặc kéo thả tệp hay thư mục vào đó. Thư mục gửi qua LocalSend được đóng gói thành ZIP. LocalSend sử dụng multicast UDP cổng 53317 trên các bộ điều hợp mạng đang hoạt động. Nếu Wi-Fi chặn multicast, dùng IP và cổng của thiết bị để tìm trực tiếp. Địa chỉ của Tranferit hiện trong chế độ nhận LocalSend. Nếu Windows hỏi quyền mạng, chọn mạng riêng.
+TranferIt xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để nhận, chọn thư mục lưu và xác nhận yêu cầu trên máy tính. Khi bấm **Gửi**, ứng dụng hiển thị mã QR theo mặc định. Bấm **LocalSend** để mở cửa sổ chọn thiết bị, **Quét lại** hoặc **Nhập IP**. Chọn thiết bị để chuyển sang gửi qua LocalSend, hoặc chọn **Dùng mã QR** để quay lại. Bấm vùng gửi để mở hộp chọn hoặc kéo thả tệp hay thư mục vào đó. Thư mục gửi qua LocalSend được đóng gói thành ZIP. LocalSend sử dụng multicast UDP cổng 53317 trên các bộ điều hợp mạng đang hoạt động. Nếu Wi-Fi chặn multicast, dùng IP và cổng của thiết bị để tìm trực tiếp. Địa chỉ của TranferIt hiện trong chế độ nhận LocalSend. Nếu Windows hỏi quyền mạng, chọn mạng riêng.
+
+Đánh dấu **Nhớ thiết bị** rồi bấm **Chấp nhận** để tự nhận tệp từ thiết bị đó trong các lần sau. TranferIt nhận diện thiết bị qua chứng chỉ TLS của LocalSend. Nếu thiết bị chưa xác minh được chứng chỉ hoặc đổi chứng chỉ, bạn xác nhận lần gửi theo cách thủ công. Khi đã có thiết bị được nhớ và thư mục lưu còn dùng được, LocalSend sẵn sàng ngay khi mở TranferIt. Vào **Cài đặt → Thiết bị LocalSend đã nhớ** để quên thiết bị.
 
 Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
 
@@ -39,13 +41,13 @@ Các biểu tượng **Sáng**, **Tối** và **Hệ thống** ở góc phải c
 
 ### Khởi động lại máy chủ
 
-Bấm **Refresh** khi máy chủ đang chạy. Tranferit dừng phiên hiện tại rồi mở lại máy chủ bằng cấu hình hiện tại. Sau khi khởi động lại, tạo mã QR mới nếu cần tiếp tục truyền tệp.
+Bấm **Refresh** khi máy chủ đang chạy. TranferIt dừng phiên hiện tại rồi mở lại máy chủ bằng cấu hình hiện tại. Sau khi khởi động lại, tạo mã QR mới nếu cần tiếp tục truyền tệp.
 
 ### Cài đặt
 
 - **Ngôn ngữ** chuyển giao diện desktop và menu khay giữa **Tiếng Việt** và **English**. Tiếng Việt là mặc định.
 - **Giao diện** chuyển giữa **Sáng**, **Tối** và **Hệ thống**. Lựa chọn được lưu cho lần mở sau.
-- **Tự khởi động máy chủ khi mở Tranferit** tự bật máy chủ với cấu hình đã lưu.
+- **Tự khởi động máy chủ khi mở TranferIt** tự bật máy chủ với cấu hình đã lưu.
 - **Khởi động cùng Windows** mở ứng dụng trong khay khi đăng nhập. Bật thêm tùy chọn khởi chạy server nếu muốn máy chủ tự phục vụ ngay.
 - **Chống máy tính ngủ** giữ máy thức trong thời gian máy chủ đang chạy. Tùy chọn này áp dụng trên Windows.
 
@@ -58,15 +60,17 @@ Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết n�
 Trong **Kết nối**, mở **Cấu hình Cloudflare** và chọn chế độ.
 
 - **Liên kết tạm** tạo URL `trycloudflare.com` mới mỗi lần bật **Bật chia sẻ từ xa**. Chế độ này phù hợp để thử qua 4G/5G. [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
-- **Tên miền cố định** cần tài khoản Cloudflare và tên miền đã kết nối với Cloudflare. Tạo một tunnel quản lý trên Cloudflare Zero Trust. Trong tuyến **Published application**, chọn hostname chia sẻ, loại **HTTP** và địa chỉ dịch vụ `127.0.0.1:53318`. Nhập hostname và token của tunnel vào Tranferit, bấm **Lưu**, rồi bật **Bật chia sẻ từ xa**. Trên Windows, token được mã hóa bằng DPAPI của người dùng hiện tại. [Tạo Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/)
+- **Tên miền cố định** cần tài khoản Cloudflare và tên miền đã kết nối với Cloudflare. Tạo một tunnel quản lý trên Cloudflare Zero Trust. Trong tuyến **Published application**, chọn hostname chia sẻ, loại **HTTP** và địa chỉ dịch vụ `127.0.0.1:53318`. Nhập hostname và token của tunnel vào TranferIt, bấm **Lưu**, rồi bật **Bật chia sẻ từ xa**. Trên Windows, token được mã hóa bằng DPAPI của người dùng hiện tại. [Tạo Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/)
 
-Tranferit hiển thị URL công khai cùng giao thức và điểm kết nối của connector nếu Cloudflare cung cấp. Người nhận mở URL trong trình duyệt và đăng nhập bằng tên người dùng, mật khẩu chia sẻ để xem hoặc tải tệp. Link công khai cấp quyền đọc, và phản hồi yêu cầu bộ nhớ đệm bỏ qua dữ liệu riêng tư bằng `private, no-store`. Tắt chia sẻ hoặc dừng máy chủ để đóng tunnel.
+TranferIt hiển thị URL công khai cùng giao thức và điểm kết nối của connector nếu Cloudflare cung cấp. Người nhận mở URL trong trình duyệt và đăng nhập bằng tên người dùng, mật khẩu chia sẻ để xem hoặc tải tệp. Link công khai cấp quyền đọc, và phản hồi yêu cầu bộ nhớ đệm bỏ qua dữ liệu riêng tư bằng `private, no-store`. Tắt chia sẻ hoặc dừng máy chủ để đóng tunnel.
 
-Connector dùng chế độ tự động, ưu tiên QUIC và chuyển sang HTTP/2 khi mạng chặn UDP. Tốc độ qua 4G/5G phụ thuộc đường tải lên của máy chủ và tuyến của các nhà mạng. Mã điểm kết nối hiển thị trong Tranferit là điểm mà máy chủ kết nối đến. [Tham số Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/advanced/run-parameters/) · [Mạng Cloudflare](https://www.cloudflare.com/network/)
+Connector dùng chế độ tự động, ưu tiên QUIC và chuyển sang HTTP/2 khi mạng chặn UDP. Tốc độ qua 4G/5G phụ thuộc đường tải lên của máy chủ và tuyến của các nhà mạng. Mã điểm kết nối hiển thị trong TranferIt là điểm mà máy chủ kết nối đến. [Tham số Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/advanced/run-parameters/) · [Mạng Cloudflare](https://www.cloudflare.com/network/)
 
 Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký và sẽ thấy thông báo xác nhận.
 
-Tranferit lưu dữ liệu Windows tại `%LOCALAPPDATA%\Tranferit`. Lần mở đầu tiên sau khi nâng cấp, ứng dụng sao chép cấu hình, token Cloudflare đã mã hóa và các cặp chứng chỉ HTTPS local từ `%LOCALAPPDATA%\MiniWebDAV`. Nếu chưa có `settings-rust.json`, ứng dụng có thể đọc cấu hình Python `config_v3.json`. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
+Nếu mở EXE trong lúc TranferIt đang chạy, ứng dụng báo phiên hiện tại đang hoạt động. Trên Windows, mở lại cửa sổ từ biểu tượng TranferIt ở khay hệ thống.
+
+TranferIt lưu dữ liệu Windows tại `%LOCALAPPDATA%\Tranferit`. Lần mở đầu tiên sau khi nâng cấp, ứng dụng sao chép cấu hình, token Cloudflare đã mã hóa và các cặp chứng chỉ HTTPS local từ `%LOCALAPPDATA%\MiniWebDAV`. Nếu chưa có `settings-rust.json`, ứng dụng có thể đọc cấu hình Python `config_v3.json`. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
 
 ## Build từ mã nguồn
 
@@ -92,6 +96,6 @@ gzip -n -9 -c cloudflared-windows-amd64.exe > cloudflared-windows-amd64.exe.gz
 TRANFERIT_CLOUDFLARED_GZIP="$PWD/cloudflared-windows-amd64.exe.gz" cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
-Khi phát triển, có thể đặt `cloudflared.exe` cạnh Tranferit hoặc trong PATH. [Giấy phép Apache 2.0 của cloudflared](third-party/cloudflared-LICENSE.txt)
+Khi phát triển, có thể đặt `cloudflared.exe` cạnh TranferIt hoặc trong PATH. [Giấy phép Apache 2.0 của cloudflared](third-party/cloudflared-LICENSE.txt)
 
 Trên Linux có X11 và OpenGL, dùng `cargo run --locked` để mở giao diện. Có thể chạy trực tiếp máy chủ từ cấu hình JSON bằng `cargo run --locked -- --serve /path/to/config.json`.

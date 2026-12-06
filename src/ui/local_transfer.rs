@@ -21,8 +21,18 @@ impl App {
         let received = Some(self.received_sender.clone());
         #[cfg(not(windows))]
         let received = None;
-        match LocalSend::start(&self.runtime, alias, self.log.clone(), received) {
+        let started = crate::config::data_dir().and_then(|directory| {
+            LocalSend::start(
+                &self.runtime,
+                &directory.join("localsend"),
+                alias,
+                self.log.clone(),
+                received,
+            )
+        });
+        match started {
             Ok(service) => {
+                service.set_remembered_devices(&self.config.local_send_devices);
                 if self.config.transfer_dir.is_dir() {
                     if let Err(error) =
                         service.set_destination(&self.config.transfer_dir, self.config.language)
@@ -334,6 +344,7 @@ impl App {
 
     pub(super) fn local_receive_offer(&mut self, ui: &mut Ui) {
         let Some(offer) = self.local_send.as_ref().and_then(LocalSend::pending) else {
+            self.local_remember_offer = None;
             return;
         };
         let lang = self.config.language;
@@ -357,26 +368,109 @@ impl App {
         if offer.count > offer.names.len() {
             ui.label("…");
         }
-        ui.horizontal(|ui| {
-            let allow = button(
+        if self
+            .local_remember_offer
+            .as_ref()
+            .is_none_or(|(id, _)| *id != offer.id)
+        {
+            self.local_remember_offer = Some((offer.id.clone(), false));
+        }
+        let remember = &mut self.local_remember_offer.as_mut().unwrap().1;
+        let decision = ui
+            .horizontal_wrapped(|ui| {
+                let allow = button(
+                    ui,
+                    Icon::Download,
+                    lang.text("Chấp nhận", "Accept"),
+                    ButtonStyle::Primary,
+                )
+                .clicked();
+                let decline = button(
+                    ui,
+                    Icon::File,
+                    lang.text("Từ chối", "Decline"),
+                    ButtonStyle::Secondary,
+                )
+                .clicked();
+                ui.add_enabled_ui(offer.can_remember, |ui| {
+                    aligned_checkbox(ui, remember, lang.text("Nhớ thiết bị", "Remember device"))
+                })
+                .inner
+                .on_disabled_hover_text(lang.text(
+                    "Thiết bị này chưa xác minh được danh tính qua chứng chỉ LocalSend.",
+                    "This device did not verify its identity with a LocalSend certificate.",
+                ));
+                if allow || decline { Some(allow) } else { None }
+            })
+            .inner;
+        if let Some(allow) = decision {
+            let remembered = self
+                .local_send
+                .as_ref()
+                .unwrap()
+                .decide(&offer.id, allow, *remember);
+            self.local_remember_offer = None;
+            if let Some((fingerprint, alias)) = remembered {
+                let mut devices = self.config.local_send_devices.clone();
+                devices.insert(fingerprint, alias);
+                self.save_remembered_devices(devices);
+            }
+        }
+        ui.separator();
+    }
+
+    fn save_remembered_devices(&mut self, devices: std::collections::BTreeMap<String, String>) {
+        let previous = std::mem::replace(&mut self.config.local_send_devices, devices);
+        if self.save() {
+            if let Some(local) = &self.local_send {
+                local.set_remembered_devices(&self.config.local_send_devices);
+            }
+        } else {
+            self.config.local_send_devices = previous;
+        }
+    }
+
+    pub(super) fn remembered_devices_settings(&mut self, ui: &mut Ui) {
+        if self.config.local_send_devices.is_empty() {
+            return;
+        }
+        let lang = self.config.language;
+        ui.add_space(5.0);
+        card(ui, |ui| {
+            heading(
                 ui,
-                Icon::Download,
-                lang.text("Chấp nhận", "Accept"),
-                ButtonStyle::Primary,
-            )
-            .clicked();
-            let decline = button(
-                ui,
-                Icon::File,
-                lang.text("Từ chối", "Decline"),
-                ButtonStyle::Secondary,
-            )
-            .clicked();
-            if allow || decline {
-                self.local_send.as_ref().unwrap().decide(&offer.id, allow);
+                Icon::Link,
+                lang.text("Thiết bị LocalSend đã nhớ", "Remembered LocalSend devices"),
+                17.0,
+            );
+            let mut forget = None;
+            for (fingerprint, alias) in &self.config.local_send_devices {
+                ui.push_id(fingerprint, |ui| {
+                    control_row(ui, |ui| {
+                        ui.label(if alias.trim().is_empty() {
+                            lang.text("Thiết bị LocalSend", "LocalSend device")
+                        } else {
+                            alias
+                        });
+                        if button(
+                            ui,
+                            Icon::Close,
+                            lang.text("Quên thiết bị", "Forget device"),
+                            ButtonStyle::Secondary,
+                        )
+                        .clicked()
+                        {
+                            forget = Some(fingerprint.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(fingerprint) = forget {
+                let mut devices = self.config.local_send_devices.clone();
+                devices.remove(&fingerprint);
+                self.save_remembered_devices(devices);
             }
         });
-        ui.separator();
     }
 
     pub(super) fn local_receive_panel(&mut self, ui: &mut Ui) {
@@ -384,8 +478,8 @@ impl App {
         ui.separator();
         if let Some(local) = &self.local_send {
             ui.label(lang.text(
-                "Thiết bị cùng mạng có thể thấy Tranferit trong LocalSend.",
-                "Devices on the same network can discover Tranferit in LocalSend.",
+                "Thiết bị cùng mạng có thể thấy TranferIt trong LocalSend.",
+                "Devices on the same network can discover TranferIt in LocalSend.",
             ));
             let addresses = local.addresses();
             if !addresses.is_empty() {

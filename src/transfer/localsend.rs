@@ -1,5 +1,6 @@
 mod discovery;
 mod receive;
+mod tls;
 pub use receive::Offer;
 
 use super::{IDLE_TIMEOUT, MAX_BYTES, folders, shared_files};
@@ -10,19 +11,19 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, State},
     routing::{get, post},
 };
-use axum_server::{Handle, tls_rustls::RustlsConfig};
+use axum_server::Handle;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -164,6 +165,21 @@ struct Identity {
     key: PrivateKeyDer<'static>,
 }
 
+impl Identity {
+    fn load(directory: &Path) -> Result<Self> {
+        let mut params = rcgen::CertificateParams::new(vec!["LocalSend".into()])?;
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let (cert, key) = crate::server::local_tls::identity(directory, "identity", params)?;
+        Ok(Self {
+            cert: CertificateDer::from_pem_file(cert)?,
+            key: PrivateKeyDer::from_pem_file(key)?,
+        })
+    }
+}
+
 struct Shared {
     identity: Arc<Identity>,
     info: Info,
@@ -232,6 +248,7 @@ pub struct LocalSend {
 impl LocalSend {
     pub fn start(
         runtime: &Runtime,
+        directory: &Path,
         alias: String,
         log: Log,
         received: Option<mpsc::Sender<PathBuf>>,
@@ -241,32 +258,20 @@ impl LocalSend {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let key = rcgen::KeyPair::generate()?;
-        let mut params = rcgen::CertificateParams::new(vec!["LocalSend".into()])?;
-        params.extended_key_usages = vec![
-            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
-            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
-        ];
-        let cert = params.self_signed(&key)?;
-        let tls = runtime.block_on(RustlsConfig::from_pem(
-            cert.pem().into_bytes(),
-            key.serialize_pem().into_bytes(),
-        ))?;
+        let identity = Arc::new(Identity::load(directory)?);
+        let acceptor = tls::Acceptor::new(&identity)?;
         let shared = Arc::new(Shared {
-            identity: Arc::new(Identity {
-                cert: cert.der().clone(),
-                key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            }),
             info: Info {
                 alias,
                 version: "2.2".into(),
-                device_model: Some("Tranferit".into()),
+                device_model: Some(crate::APP_NAME.into()),
                 device_type: Some("desktop".into()),
-                fingerprint: format!("{:X}", Sha256::digest(cert.der().as_ref())),
+                fingerprint: format!("{:X}", Sha256::digest(identity.cert.as_ref())),
                 port: addr.port(),
                 protocol: "https".into(),
                 announce: None,
             },
+            identity,
             peers: Mutex::default(),
             interfaces: Mutex::default(),
             refresh: Notify::new(),
@@ -289,7 +294,8 @@ impl LocalSend {
         let handle = Handle::new();
         let server_handle = handle.clone();
         let listener = runtime.spawn(async move {
-            axum_server::from_tcp_rustls(listener, tls)?
+            axum_server::from_tcp(listener)?
+                .acceptor(acceptor)
                 .handle(server_handle)
                 .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await?;
@@ -357,8 +363,16 @@ impl LocalSend {
         self.shared.incoming.lock().unwrap().offer()
     }
 
-    pub fn decide(&self, id: &str, allow: bool) {
-        self.shared.incoming.lock().unwrap().decide(id, allow);
+    pub fn decide(&self, id: &str, allow: bool, remember: bool) -> Option<(String, String)> {
+        self.shared
+            .incoming
+            .lock()
+            .unwrap()
+            .decide(id, allow, remember)
+    }
+
+    pub fn set_remembered_devices(&self, devices: &BTreeMap<String, String>) {
+        self.shared.incoming.lock().unwrap().remembered = devices.keys().cloned().collect();
     }
 
     pub fn send(
@@ -568,15 +582,32 @@ mod tests {
     }
 
     #[test]
-    fn discovers_and_transfers_to_a_peer_after_approval() -> Result<()> {
+    fn remembers_only_certificate_verified_devices_and_accepts_their_next_transfer() -> Result<()> {
         let runtime = Runtime::new()?;
         let root = tempfile::tempdir()?;
         let inbox = root.path().join("inbox");
         std::fs::create_dir(&inbox)?;
         let payload = root.path().join("hello.txt");
         std::fs::write(&payload, b"LocalSend interoperability")?;
-        let sender = LocalSend::start(&runtime, "Test sender".into(), Log::default(), None)?;
-        let receiver = LocalSend::start(&runtime, "Test receiver".into(), Log::default(), None)?;
+        let sender_data = root.path().join("sender");
+        let sender = LocalSend::start(
+            &runtime,
+            &sender_data,
+            "Test sender".into(),
+            Log::default(),
+            None,
+        )?;
+        let receiver = LocalSend::start(
+            &runtime,
+            &root.path().join("receiver"),
+            "Test receiver".into(),
+            Log::default(),
+            None,
+        )?;
+        assert_eq!(
+            Identity::load(&sender_data)?.cert,
+            sender.shared.identity.cert
+        );
         receiver.set_destination(&inbox, Language::English)?;
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let peer = sender
@@ -593,26 +624,32 @@ mod tests {
                     .any(|peer| peer.info.alias == "Test sender")
             );
 
+            let pending = || async {
+                tokio::time::timeout(Duration::from_secs(6), async {
+                    loop {
+                        if let Some(offer) = receiver.pending() {
+                            break offer;
+                        }
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                })
+                .await
+            };
             let task = sender.send(
                 &runtime,
-                peer,
+                peer.clone(),
                 vec![payload],
                 String::new(),
                 Language::English,
             );
-            let offer = tokio::time::timeout(Duration::from_secs(6), async {
-                loop {
-                    if let Some(offer) = receiver.pending() {
-                        break offer;
-                    }
-                    tokio::time::sleep(Duration::from_millis(15)).await;
-                }
-            })
-            .await?;
+            let offer = pending().await?;
             assert_eq!(offer.count, 1);
             assert_eq!(offer.names, ["hello.txt"]);
+            assert!(offer.can_remember);
             assert!(!inbox.join("hello.txt").exists());
-            receiver.decide(&offer.id, true);
+            let (fingerprint, alias) = receiver.decide(&offer.id, true, true).unwrap();
+            assert_eq!(fingerprint, sender.shared.info.fingerprint);
+            receiver.set_remembered_devices(&BTreeMap::from([(fingerprint, alias)]));
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(8), task).await???,
                 1
@@ -620,6 +657,75 @@ mod tests {
             assert_eq!(
                 std::fs::read(inbox.join("hello.txt"))?,
                 b"LocalSend interoperability"
+            );
+
+            let later = root.path().join("later.txt");
+            std::fs::write(&later, b"automatic transfer")?;
+            let task = sender.send(
+                &runtime,
+                peer.clone(),
+                vec![later.clone()],
+                String::new(),
+                Language::English,
+            );
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), task).await???,
+                1
+            );
+            assert_eq!(
+                std::fs::read(inbox.join("later.txt"))?,
+                b"automatic transfer"
+            );
+            assert!(receiver.pending().is_none());
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .danger_accept_invalid_certs(true)
+                .build()?;
+            let offer = Prepare {
+                info: sender.shared.info.clone(),
+                files: BTreeMap::from([(
+                    "0".into(),
+                    FileInfo {
+                        id: "0".into(),
+                        file_name: "unverified.txt".into(),
+                        size: 1,
+                        file_type: "text/plain".into(),
+                        sha256: None,
+                    },
+                )]),
+            };
+            let attempt = runtime.spawn(
+                client
+                    .post(peer.endpoint("prepare-upload"))
+                    .json(&offer)
+                    .send(),
+            );
+            let unverified = pending().await?;
+            assert!(!unverified.can_remember);
+            assert!(receiver.decide(&unverified.id, false, true).is_none());
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), attempt)
+                    .await???
+                    .status(),
+                403
+            );
+
+            receiver.set_remembered_devices(&BTreeMap::new());
+            let task = sender.send(
+                &runtime,
+                peer,
+                vec![later],
+                String::new(),
+                Language::English,
+            );
+            let after_forgetting = pending().await?;
+            assert!(after_forgetting.can_remember);
+            assert!(receiver.decide(&after_forgetting.id, false, true).is_none());
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), task)
+                    .await??
+                    .is_err()
             );
             Ok(())
         })
