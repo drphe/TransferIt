@@ -413,6 +413,43 @@ pub(super) fn heading(ui: &mut Ui, icon: Icon, label: &str, size: f32) {
     });
 }
 
+pub(super) fn popup_header(ui: &mut Ui, caption: &str, close_label: &str) {
+    let palette = Palette::get(ui);
+    let (header, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
+    ui.painter().text(
+        header.center(),
+        egui::Align2::CENTER_CENTER,
+        caption,
+        FontId::proportional(18.0),
+        palette.text,
+    );
+    let close_rect = Rect::from_min_max(
+        egui::pos2(header.right() - header.height(), header.top()),
+        header.right_bottom(),
+    );
+    let close = ui
+        .put(close_rect, Button::new("").frame_when_inactive(false))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(close_label);
+    close.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), close_label)
+    });
+    let color = if close.hovered() {
+        palette.accent
+    } else {
+        palette.text
+    };
+    Icon::Close.paint(
+        ui.painter(),
+        Rect::from_center_size(close.rect.center(), Vec2::splat(22.0)),
+        color,
+    );
+    if close.clicked() {
+        ui.close_kind(egui::UiKind::Window);
+    }
+    ui.separator();
+}
+
 pub(super) fn card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     let palette = Palette::get(ui);
     Frame::new()

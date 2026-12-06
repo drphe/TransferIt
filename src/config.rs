@@ -37,10 +37,10 @@ pub struct Config {
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CloudflareProtocol {
-    Auto,
+    Http2,
     #[default]
     #[serde(other)]
-    Http2,
+    Auto,
 }
 
 impl CloudflareProtocol {
@@ -290,12 +290,13 @@ mod tests {
         let legacy: Config = serde_json::from_str(r#"{"remote_sharing":true}"#)?;
         assert!(!legacy.cloudflare_sharing);
         assert!(legacy.tunnel_mode == TunnelMode::Quick);
-        assert_eq!(legacy.cloudflare_protocol.argument(), "http2");
+        assert_eq!(legacy.cloudflare_protocol.argument(), "auto");
         assert_eq!(legacy.cloudflare_edge_ip_version(), "4");
-        let automatic: Config =
-            serde_json::from_str(r#"{"cloudflare_protocol":"auto","cloudflare_ipv4_only":false}"#)?;
-        assert_eq!(automatic.cloudflare_protocol.argument(), "auto");
-        assert_eq!(automatic.cloudflare_edge_ip_version(), "auto");
+        let manual: Config = serde_json::from_str(
+            r#"{"cloudflare_protocol":"http2","cloudflare_ipv4_only":false}"#,
+        )?;
+        assert_eq!(manual.cloudflare_protocol.argument(), "http2");
+        assert_eq!(manual.cloudflare_edge_ip_version(), "auto");
         Ok(())
     }
 

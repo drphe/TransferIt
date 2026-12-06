@@ -153,11 +153,13 @@ impl App {
         let mut choice = None;
         egui::Window::new("LocalSend")
             .open(&mut open)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
             .min_width(365.0)
             .show(ctx, |ui| {
+                popup_header(ui, "LocalSend", lang.text("Đóng", "Close"));
                 ui.horizontal_wrapped(|ui| {
                     if button(
                         ui,

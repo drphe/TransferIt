@@ -26,7 +26,9 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use style::{ButtonStyle, CONTROL_HEIGHT, Icon, Palette, button, card, heading, title};
+use style::{
+    ButtonStyle, CONTROL_HEIGHT, Icon, Palette, button, card, heading, popup_header, title,
+};
 use tokio::runtime::Runtime;
 
 pub fn launch(runtime: Runtime, start_in_tray: bool) -> Result<()> {
@@ -834,12 +836,14 @@ impl App {
         let frame = Frame::window(&ctx.style()).inner_margin(Margin::symmetric(20, 16));
         egui::Window::new("Cloudflare Tunnel")
             .open(&mut open)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
             .default_width(472.0)
             .frame(frame)
             .show(ctx, |ui| {
+                popup_header(ui, "Cloudflare Tunnel", lang.text("Đóng", "Close"));
                 ui.add_enabled_ui(self.tunnel.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         self.dirty |= ui
@@ -1919,8 +1923,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Mặc định dùng IPv4 để kết nối Cloudflare trên các mạng có tuyến IPv6 không hoạt động.",
-                "Use IPv4 by default to reach Cloudflare on networks where IPv6 routing fails.",
+                "Cloudflare dùng đường dẫn connector cố định và tự chọn QUIC hoặc HTTP/2 theo mặc định.",
+                "Cloudflare uses a fixed connector path and automatically selects QUIC or HTTP/2 by default.",
             ));
         });
     }

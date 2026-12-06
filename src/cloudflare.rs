@@ -16,6 +16,12 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
+#[cfg(embedded_cloudflared)]
+use {
+    sha2::{Digest, Sha256},
+    std::{fs, io, path::Path},
+};
+
 pub use credential::{has_token, save_token};
 
 const ORIGIN_PORT: u16 = 53318;
@@ -69,7 +75,10 @@ impl Tunnel {
                 )
             })?;
         let files = tempfile::tempdir()?;
-        let program = executable(&files)?;
+        let program = executable().context(lang.text(
+            "Không chuẩn bị được tệp cloudflared",
+            "Could not prepare the cloudflared executable",
+        ))?;
         let empty_config = files.path().join("config.yml");
         std::fs::write(&empty_config, "{}\n")?;
         let mut command = Command::new(program);
@@ -284,7 +293,7 @@ fn safe_issue(text: &str, token: Option<&str>) -> String {
     text.chars().filter(|c| !c.is_control()).take(260).collect()
 }
 
-fn executable(files: &tempfile::TempDir) -> Result<PathBuf> {
+fn executable() -> Result<PathBuf> {
     let name = if cfg!(windows) {
         "cloudflared.exe"
     } else {
@@ -292,21 +301,10 @@ fn executable(files: &tempfile::TempDir) -> Result<PathBuf> {
     };
     #[cfg(embedded_cloudflared)]
     {
-        let path = files.path().join(name);
-        let mut source = flate2::read::GzDecoder::new(
-            include_bytes!(env!("TRANFERIT_EMBEDDED_CLOUDFLARED")).as_slice(),
-        );
-        std::io::copy(&mut source, &mut std::fs::File::create(&path)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(path)
+        install_embedded_connector(&crate::config::data_dir()?.join("cloudflare").join(name))
     }
     #[cfg(not(embedded_cloudflared))]
     {
-        let _ = files;
         let next_to_app = std::env::current_exe()?.with_file_name(name);
         Ok(if next_to_app.is_file() {
             next_to_app
@@ -314,6 +312,46 @@ fn executable(files: &tempfile::TempDir) -> Result<PathBuf> {
             PathBuf::from(name)
         })
     }
+}
+
+#[cfg(embedded_cloudflared)]
+fn install_embedded_connector(path: &Path) -> Result<PathBuf> {
+    if connector_matches(path)? {
+        return Ok(path.to_path_buf());
+    }
+    let directory = path.parent().context("Invalid cloudflared path")?;
+    fs::create_dir_all(directory)?;
+    let mut output = tempfile::NamedTempFile::new_in(directory)?;
+    let mut source = flate2::read::GzDecoder::new(
+        include_bytes!(env!("TRANFERIT_EMBEDDED_CLOUDFLARED")).as_slice(),
+    );
+    io::copy(&mut source, &mut output)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        output
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    output.as_file().sync_all()?;
+    output.persist(path).map_err(|error| error.error)?;
+    Ok(path.to_path_buf())
+}
+
+#[cfg(embedded_cloudflared)]
+fn connector_matches(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || crate::server::is_link(&metadata) {
+        return Ok(false);
+    }
+    let mut source = BufReader::with_capacity(128 * 1024, fs::File::open(path)?);
+    let mut digest = Sha256::new();
+    io::copy(&mut source, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()) == env!("TRANFERIT_CLOUDFLARED_SHA256"))
 }
 
 #[cfg(windows)]
@@ -354,6 +392,27 @@ fn job_for(child: &Child) -> std::io::Result<std::os::windows::io::OwnedHandle> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(embedded_cloudflared)]
+    #[test]
+    fn embedded_connector_keeps_its_path_and_replaces_a_corrupt_copy() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("cloudflare").join("cloudflared.exe");
+        assert_eq!(install_embedded_connector(&path)?, path);
+        assert!(connector_matches(&path)?);
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_times(fs::FileTimes::new().set_modified(timestamp))?;
+        assert_eq!(install_embedded_connector(&path)?, path);
+        assert_eq!(fs::metadata(&path)?.modified()?, timestamp);
+
+        fs::write(&path, b"damaged")?;
+        assert_eq!(install_embedded_connector(&path)?, path);
+        assert!(connector_matches(&path)?);
+        Ok(())
+    }
 
     #[test]
     fn connects_only_after_an_edge_registration_and_reports_reconnect() {
