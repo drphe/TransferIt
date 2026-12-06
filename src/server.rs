@@ -643,16 +643,21 @@ impl Server {
         let share_slots = config
             .folders
             .iter()
-            .map(|folder| match shares.add(folder, lang) {
-                Ok(name) => Some(name),
-                Err(error) => {
-                    log.add(format_args!(
-                        "{} {} ({}): {error:#}",
-                        lang.text("Bỏ qua thư mục chia sẻ", "Skipped shared folder"),
-                        folder.name,
-                        folder.path.display(),
-                    ));
-                    None
+            .map(|folder| {
+                if folder.paused {
+                    return None;
+                }
+                match shares.add(folder, lang) {
+                    Ok(name) => Some(name),
+                    Err(error) => {
+                        log.add(format_args!(
+                            "{} {} ({}): {error:#}",
+                            lang.text("Bỏ qua thư mục chia sẻ", "Skipped shared folder"),
+                            folder.name,
+                            folder.path.display(),
+                        ));
+                        None
+                    }
                 }
             })
             .collect();
@@ -795,6 +800,25 @@ impl Server {
         Ok(())
     }
 
+    pub fn set_share_paused(
+        &mut self,
+        index: usize,
+        folder: &Share,
+        paused: bool,
+        lang: Language,
+    ) -> Result<()> {
+        let slot = &mut self.share_slots[index];
+        if paused {
+            if let Some(name) = slot {
+                self.shares.remove(name)?;
+            }
+            *slot = None;
+        } else if slot.is_none() {
+            *slot = Some(self.shares.add(folder, lang)?);
+        }
+        Ok(())
+    }
+
     pub fn remove_share(&mut self, index: usize, lang: Language) -> Result<()> {
         if let Some(name) = &self.share_slots[index] {
             self.shares.remove(name)?;
@@ -860,7 +884,15 @@ mod tests {
             port: port.to_string(),
             user: "admin".into(),
             password: "test".into(),
-            folders: vec![duplicate, shared.clone()],
+            folders: vec![
+                duplicate,
+                shared.clone(),
+                Share {
+                    name: "archived".into(),
+                    paused: true,
+                    ..shared.clone()
+                },
+            ],
             ..Config::default()
         };
         let log = Log::default();
@@ -880,8 +912,37 @@ mod tests {
 
         assert!(!server.share_active(0));
         assert!(server.share_active(1));
+        assert!(!server.share_active(2));
         assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
+        assert!(request("/archived/")?.starts_with("HTTP/1.1 404"));
         assert!(request("/documents/")?.contains("Thư viện tài liệu"));
+
+        let origin = server.cloudflare_origin(&runtime, 0)?;
+        let read_public = || {
+            runtime.block_on(async {
+                Ok::<_, anyhow::Error>(
+                    reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(3))
+                        .build()?
+                        .get(format!("http://{}/documents/", origin.addr))
+                        .basic_auth("admin", Some("test"))
+                        .send()
+                        .await?
+                        .status(),
+                )
+            })
+        };
+        assert_eq!(read_public()?, StatusCode::OK);
+        server.set_share_paused(1, &shared, true, Language::English)?;
+        assert!(!server.share_active(1));
+        assert!(!request("/")?.contains("/documents/"));
+        assert!(request("/documents/")?.starts_with("HTTP/1.1 404"));
+        assert_eq!(read_public()?, StatusCode::NOT_FOUND);
+        server.set_share_paused(1, &shared, false, Language::English)?;
+        assert!(server.share_active(1));
+        assert!(request("/documents/")?.starts_with("HTTP/1.1 200"));
+        assert_eq!(read_public()?, StatusCode::OK);
 
         let later = Share {
             name: "later".into(),
@@ -890,12 +951,13 @@ mod tests {
         server.add_share(&later, Language::English)?;
         server.remove_share(0, Language::English)?;
         assert!(request("/later/")?.starts_with("HTTP/1.1 200"));
-        server.remove_share(1, Language::English)?;
+        server.remove_share(2, Language::English)?;
         assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
         assert!(fixture.path().is_dir());
 
         let entries = log.entries().join("\n");
         assert!(entries.contains("Bỏ qua thư mục chia sẻ later"));
+        assert!(!entries.contains("Bỏ qua thư mục chia sẻ archived"));
         assert!(entries.contains("iPhone (TestPhone) 127.0.0.1   GET /later/   200"));
         Ok(())
     }

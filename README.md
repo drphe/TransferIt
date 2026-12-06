@@ -12,7 +12,7 @@ Giao diện desktop lấy cảm hứng từ [DriveCraft](https://github.com/fbal
 
 Cửa sổ mở với chiều cao 640 px ở tỷ lệ hiển thị 100% và có thể thu gọn thêm theo vùng làm việc của Windows. Bên trái nút **Refresh**, **↑** là tốc độ máy chủ gửi và **↓** là tốc độ máy chủ nhận. Đồng hồ cập nhật khoảng một giây một lần và chọn đơn vị B/s, KB/s, MB/s hoặc GB/s theo lưu lượng của Tranferit.
 
-Khi khởi động, máy chủ bỏ qua thư mục bị lỗi và ghi lý do vào **Nhật ký**. Mục chưa hoạt động chỉ có nút **Bỏ chia sẻ**. Bạn có thể thêm hoặc bỏ chia sẻ trong lúc máy chủ đang chạy. Tranferit hỏi xác nhận trước khi bỏ chia sẻ và giữ nguyên tệp trên máy.
+Trong **Thư mục chia sẻ**, bấm **Ngừng chia sẻ** để tạm ẩn một thư mục khỏi máy chủ và giữ mục đó trong danh sách. Bấm **Chia sẻ lại** để mở lại địa chỉ cũ. Thay đổi có hiệu lực ngay khi máy chủ đang chạy và được lưu cho lần mở sau. Máy chủ bỏ qua thư mục bị lỗi khi khởi động và ghi lý do vào **Nhật ký**. Mục bị lỗi chỉ có nút **Bỏ chia sẻ**. Tranferit hỏi xác nhận trước khi gỡ mục khỏi danh sách và giữ nguyên tệp trên máy.
 
 ### Truyền tệp giữa máy tính và điện thoại
 
@@ -22,7 +22,7 @@ Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi
 - **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, Tranferit lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
 - **Ghi chú** đồng bộ khi gõ, tối đa 256 KB. Nút **Gửi bảng nhớ tạm** nằm dưới ô nhập. Nếu trình duyệt cần thao tác thủ công, bấm nút rồi dùng lệnh **Dán** trên điện thoại, hoặc bấm **Sao chép vào bảng nhớ tạm** khi nhận.
 
-Tranferit xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để nhận, chọn thư mục lưu và xác nhận yêu cầu trên máy tính. Để gửi, bấm **Gửi** rồi chọn thiết bị LocalSend trong danh sách bên cạnh. Chọn **Thủ công (quét QR)** để dùng mã QR. Bấm vùng gửi để mở hộp chọn hoặc kéo thả tệp hay thư mục vào đó. Thư mục gửi qua LocalSend được đóng gói thành ZIP. LocalSend sử dụng multicast UDP cổng 53317 trên các bộ điều hợp mạng đang hoạt động. Dùng **Tìm lại** sau khi đổi mạng. Nếu Wi-Fi chặn multicast, dùng **Nhập IP** để tìm trực tiếp qua địa chỉ IP và cổng của thiết bị. Địa chỉ của Tranferit hiện trong chế độ nhận LocalSend. Nếu Windows hỏi quyền mạng, chọn mạng riêng.
+Tranferit xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để nhận, chọn thư mục lưu và xác nhận yêu cầu trên máy tính. Khi bấm **Gửi**, ứng dụng hiển thị mã QR theo mặc định. Bấm **LocalSend** để mở cửa sổ chọn thiết bị, **Quét lại** hoặc **Nhập IP**. Chọn thiết bị để chuyển sang gửi qua LocalSend, hoặc chọn **Dùng mã QR** để quay lại. Bấm vùng gửi để mở hộp chọn hoặc kéo thả tệp hay thư mục vào đó. Thư mục gửi qua LocalSend được đóng gói thành ZIP. LocalSend sử dụng multicast UDP cổng 53317 trên các bộ điều hợp mạng đang hoạt động. Nếu Wi-Fi chặn multicast, dùng IP và cổng của thiết bị để tìm trực tiếp. Địa chỉ của Tranferit hiện trong chế độ nhận LocalSend. Nếu Windows hỏi quyền mạng, chọn mạng riêng.
 
 Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
 
@@ -66,7 +66,7 @@ Connector dùng chế độ tự động, ưu tiên QUIC và chuyển sang HTTP/
 
 Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký và sẽ thấy thông báo xác nhận.
 
-Tranferit đọc lại cấu hình của MiniTranfer, gồm mật khẩu WebDAV, tại `%LOCALAPPDATA%\MiniWebDAV\settings-rust.json`. Nếu tệp chưa có, ứng dụng có thể đọc cấu hình Python `config_v3.json` trong cùng thư mục. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
+Tranferit lưu dữ liệu Windows tại `%LOCALAPPDATA%\Tranferit`. Lần mở đầu tiên sau khi nâng cấp, ứng dụng sao chép cấu hình, token Cloudflare đã mã hóa và các cặp chứng chỉ HTTPS local từ `%LOCALAPPDATA%\MiniWebDAV`. Nếu chưa có `settings-rust.json`, ứng dụng có thể đọc cấu hình Python `config_v3.json`. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
 
 ## Build từ mã nguồn
 

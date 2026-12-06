@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -74,6 +78,7 @@ pub struct Share {
     pub path: PathBuf,
     pub readonly: bool,
     pub kind: ShareKind,
+    pub paused: bool,
 }
 
 impl Default for Share {
@@ -83,6 +88,7 @@ impl Default for Share {
             path: PathBuf::new(),
             readonly: true,
             kind: ShareKind::Media,
+            paused: false,
         }
     }
 }
@@ -116,10 +122,54 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
         env::var_os("XDG_CONFIG_HOME")
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").into()))
     };
-    Ok(
-        PathBuf::from(base.context("Không tìm thấy thư mục cấu hình hệ điều hành")?)
-            .join("MiniWebDAV"),
-    )
+    let base = PathBuf::from(base.context("Không tìm thấy thư mục cấu hình hệ điều hành")?);
+    migrate_data_dir(&base).context("Không chuyển được dữ liệu sang thư mục Tranferit")
+}
+
+fn migrate_data_dir(base: &Path) -> Result<PathBuf> {
+    let target = base.join(crate::APP_NAME);
+    let legacy = base.join("MiniWebDAV");
+    if target.is_dir() || !legacy.try_exists()? {
+        return Ok(target);
+    }
+
+    // Publish a complete copy while leaving the old installation's files available.
+    let staging = tempfile::tempdir_in(base)?;
+    for name in [
+        "settings-rust.json",
+        "config_v3.json",
+        "cloudflare-token.dat",
+    ] {
+        match fs::copy(legacy.join(name), staging.path().join(name)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("Sao chép {name}")),
+        }
+    }
+    let certificates = legacy.join("local-https");
+    if certificates.try_exists()? {
+        for entry in fs::read_dir(certificates)? {
+            let entry = entry?;
+            let source = entry.path();
+            if !entry.file_type()?.is_dir()
+                || !source.join("cert.pem").is_file()
+                || !source.join("key.pem").is_file()
+            {
+                continue;
+            }
+            let destination = staging.path().join("local-https").join(entry.file_name());
+            fs::create_dir_all(&destination)?;
+            for name in ["cert.pem", "key.pem"] {
+                fs::copy(source.join(name), destination.join(name))?;
+            }
+        }
+    }
+    match fs::rename(staging.path(), &target) {
+        Ok(()) => {}
+        Err(_) if target.is_dir() => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(target)
 }
 
 impl Config {
@@ -199,6 +249,51 @@ mod tests {
         let legacy: Config = serde_json::from_str(r#"{"remote_sharing":true}"#)?;
         assert!(!legacy.cloudflare_sharing);
         assert!(legacy.tunnel_mode == TunnelMode::Quick);
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_settings_token_and_local_identity_to_tranferit_once() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let legacy = fixture.path().join("MiniWebDAV");
+        let certificate = legacy.join("local-https").join("localhost");
+        fs::create_dir_all(&certificate)?;
+        fs::write(
+            legacy.join("settings-rust.json"),
+            br#"{"port":"5500","folders":[{}]}"#,
+        )?;
+        fs::write(legacy.join("config_v3.json"), b"{}")?;
+        fs::write(legacy.join("cloudflare-token.dat"), b"encrypted fixture")?;
+        fs::write(certificate.join("cert.pem"), b"existing certificate")?;
+        fs::write(certificate.join("key.pem"), b"existing key")?;
+        fs::create_dir(legacy.join("old-connector"))?;
+
+        let target = migrate_data_dir(fixture.path())?;
+        assert_eq!(target, fixture.path().join("Tranferit"));
+        let settings = target.join("settings-rust.json");
+        let migrated: Config = serde_json::from_slice(&fs::read(&settings)?)?;
+        assert_eq!(migrated.port, "5500");
+        assert!(!migrated.folders[0].paused);
+        assert_eq!(fs::read(target.join("config_v3.json"))?, b"{}");
+        assert_eq!(
+            fs::read(target.join("cloudflare-token.dat"))?,
+            b"encrypted fixture"
+        );
+        let migrated_identity = target.join("local-https").join("localhost");
+        assert_eq!(
+            fs::read(migrated_identity.join("cert.pem"))?,
+            b"existing certificate"
+        );
+        assert_eq!(
+            fs::read(migrated_identity.join("key.pem"))?,
+            b"existing key"
+        );
+        assert!(!target.join("old-connector").exists());
+        assert!(certificate.join("key.pem").is_file());
+
+        fs::write(&settings, b"new settings")?;
+        assert_eq!(migrate_data_dir(fixture.path())?, target);
+        assert_eq!(fs::read(settings)?, b"new settings");
         Ok(())
     }
 

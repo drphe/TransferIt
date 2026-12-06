@@ -279,11 +279,13 @@ struct App {
     local_send: Option<LocalSend>,
     local_attempted: bool,
     local_destination: bool,
+    local_dialog: bool,
     local_target: Option<Peer>,
     local_pin: String,
     local_outgoing: Option<tokio::task::JoinHandle<Result<usize>>>,
     local_address_edit: Option<String>,
     local_lookup: Option<tokio::task::JoinHandle<Result<Peer>>>,
+    local_lookup_error: Option<String>,
     speed: SpeedMeter,
     transfer_qr: Option<TransferQr>,
     transfer_mode: TransferMode,
@@ -345,11 +347,13 @@ impl App {
             local_send: None,
             local_attempted: false,
             local_destination: false,
+            local_dialog: false,
             local_target: None,
             local_pin: String::new(),
             local_outgoing: None,
             local_address_edit: None,
             local_lookup: None,
+            local_lookup_error: None,
             speed: SpeedMeter::default(),
             transfer_qr: None,
             transfer_mode: TransferMode::Receive,
@@ -421,7 +425,7 @@ impl App {
                     .folders
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| !server.share_active(*index))
+                    .filter(|(index, share)| !share.paused && !server.share_active(*index))
                     .count();
                 self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
@@ -1410,11 +1414,26 @@ impl App {
         }
     }
 
+    fn ensure_transfer_qr(&mut self, ctx: &Context) {
+        let uses_qr = match self.transfer_mode {
+            TransferMode::Send => self.local_target.is_none(),
+            TransferMode::Receive => !self.local_destination,
+        };
+        if uses_qr
+            && self.active_transfer_qr().is_none()
+            && self.config.lan
+            && self.server.is_some()
+            && self.after_stop.is_none()
+        {
+            self.create_transfer_qr(ctx);
+        }
+    }
+
     fn transfer_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         self.ensure_local_send();
-        self.poll_local_send(ui);
+        self.poll_local_send(ui.ctx());
         let qr_enabled = self.config.lan && self.server.is_some() && self.after_stop.is_none();
         if self
             .folder_task
@@ -1449,29 +1468,43 @@ impl App {
                     .clicked()
                     {
                         self.transfer_mode = mode;
-                        if qr_enabled
-                            && self.active_transfer_qr().is_none()
-                            && !self.local_destination
-                            && self.local_target.is_none()
-                        {
-                            self.create_transfer_qr(ui.ctx());
-                        }
+                        self.ensure_transfer_qr(ui.ctx());
                     }
                 }
                 if self.transfer_mode == TransferMode::Send {
-                    self.local_target_picker(ui);
-                    self.local_discovery_actions(ui);
-                } else if ui
-                    .selectable_label(self.local_destination, "LocalSend")
-                    .pointer()
-                    .clicked()
+                    if ui
+                        .add_enabled_ui(self.local_outgoing.is_none(), |ui| {
+                            button(
+                                ui,
+                                Icon::Link,
+                                "LocalSend",
+                                ButtonStyle::Choice {
+                                    selected: self.local_target.is_some() || self.local_dialog,
+                                },
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.local_dialog = true;
+                        self.scan_local_devices();
+                    }
+                } else if button(
+                    ui,
+                    Icon::Link,
+                    "LocalSend",
+                    ButtonStyle::Choice {
+                        selected: self.local_destination,
+                    },
+                )
+                .clicked()
                 {
                     self.local_destination = !self.local_destination;
+                    self.ensure_transfer_qr(ui.ctx());
                 }
             });
             self.local_receive_offer(ui);
             if self.transfer_mode == TransferMode::Send {
-                self.local_address_form(ui);
                 if let Some(peer) = self.local_target.clone() {
                     self.local_send_panel(ui, peer);
                     return;
@@ -1784,12 +1817,16 @@ impl App {
             ));
             for change in [
                 lang.text(
-                    "Chia sẻ từ xa qua Cloudflare Tunnel với liên kết tạm hoặc tên miền cố định.",
-                    "Cloudflare Tunnel remote sharing with a temporary link or a fixed hostname.",
+                    "Chuyển dữ liệu ứng dụng sang thư mục Tranferit.",
+                    "Move application data to the Tranferit folder.",
                 ),
                 lang.text(
-                    "Ưu tiên QUIC và chuyển sang HTTP/2 khi mạng chặn UDP.",
-                    "Use QUIC when available and fall back to HTTP/2 if UDP is blocked.",
+                    "Tạm ngừng và bật lại từng thư mục chia sẻ.",
+                    "Pause and resume individual shared folders.",
+                ),
+                lang.text(
+                    "Chọn thiết bị trong cửa sổ LocalSend, với mã QR là chế độ gửi mặc định.",
+                    "Choose a device in the LocalSend window, with QR as the default send mode.",
                 ),
             ] {
                 ui.label(format!("• {change}"));
@@ -1838,15 +1875,18 @@ impl App {
                 );
             }
             let mut remove = None;
+            let mut toggle = None;
             let folder_count = self.config.folders.len();
             for (index, share) in self.config.folders.iter_mut().enumerate() {
                 let present = share.path.is_dir();
                 let active = present
+                    && !share.paused
                     && self
                         .server
                         .as_ref()
                         .is_none_or(|server| server.share_active(index));
-                let editable = active && self.server.is_none();
+                let can_toggle = present && (active || share.paused);
+                let editable = present && self.server.is_none();
                 let expanded = editable && self.editing_share == Some(index);
                 let path = share.path.display().to_string();
                 let folder = share
@@ -1857,6 +1897,8 @@ impl App {
                     .into_owned();
                 let status = if !present {
                     lang.text("Không tìm thấy thư mục", "Folder unavailable")
+                } else if share.paused {
+                    lang.text("Đã ngừng chia sẻ", "Sharing paused")
                 } else if !active {
                     lang.text("Chưa hoạt động", "Inactive share")
                 } else {
@@ -1866,7 +1908,7 @@ impl App {
                         lang.text("Đọc và ghi", "Read/write")
                     }
                 };
-                let details = if active {
+                let details = if active || (present && share.paused) {
                     format!(
                         "/{}  ·  {}  ·  {status}",
                         share.name,
@@ -1876,8 +1918,14 @@ impl App {
                     format!("/{}  ·  {status}", share.name)
                 };
                 ui.push_id(index, |ui| {
-                    let summary_width =
-                        (ui.available_width() - if editable { 244.0 } else { 122.0 }).max(130.0);
+                    let action_width = if editable {
+                        350.0
+                    } else if can_toggle {
+                        235.0
+                    } else {
+                        122.0
+                    };
+                    let summary_width = (ui.available_width() - action_width).max(130.0);
                     ui.horizontal(|ui| {
                         Icon::Folder.badge(ui, 34.0, palette.tint, palette.accent);
                         ui.allocate_ui_with_layout(
@@ -1888,13 +1936,13 @@ impl App {
                                 ui.add(egui::Label::new(title(folder.as_str(), 15.0)).truncate())
                                     .on_hover_text(&path);
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new(details).size(12.0).color(if active {
+                                    egui::Label::new(RichText::new(details).size(12.0).color(
+                                        if active || (present && share.paused) {
                                             palette.muted
                                         } else {
                                             palette.error
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .truncate(),
                                 );
                             },
@@ -1904,7 +1952,7 @@ impl App {
                                 .add_enabled(
                                     self.after_stop.is_none(),
                                     egui::Button::new(
-                                        RichText::new(lang.text("Bỏ chia sẻ", "Stop sharing"))
+                                        RichText::new(lang.text("Bỏ chia sẻ", "Remove share"))
                                             .color(palette.error),
                                     )
                                     .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
@@ -1913,6 +1961,24 @@ impl App {
                                 .clicked()
                             {
                                 remove = Some(index);
+                            }
+                            if can_toggle
+                                && ui
+                                    .add_enabled_ui(self.after_stop.is_none(), |ui| {
+                                        let (icon, label) = if share.paused {
+                                            (Icon::Play, lang.text("Chia sẻ lại", "Resume sharing"))
+                                        } else {
+                                            (
+                                                Icon::Stop,
+                                                lang.text("Ngừng chia sẻ", "Pause sharing"),
+                                            )
+                                        };
+                                        button(ui, icon, label, ButtonStyle::Secondary)
+                                    })
+                                    .inner
+                                    .clicked()
+                            {
+                                toggle = Some(index);
                             }
                             if editable
                                 && button(
@@ -1977,6 +2043,8 @@ impl App {
             }
             if let Some(index) = remove {
                 self.confirm_remove_share(index);
+            } else if let Some(index) = toggle {
+                self.toggle_shared_folder(index);
             }
         });
     }
@@ -2027,20 +2095,44 @@ impl App {
         }
     }
 
+    fn toggle_shared_folder(&mut self, index: usize) {
+        let lang = self.config.language;
+        let share = &mut self.config.folders[index];
+        let paused = !share.paused;
+        if let Some(server) = &mut self.server {
+            if let Err(error) = server.set_share_paused(index, share, paused, lang) {
+                self.report(error);
+                return;
+            }
+        }
+        share.paused = paused;
+        self.log.add(format_args!(
+            "{} /{}",
+            if paused {
+                lang.text("Đã ngừng chia sẻ", "Paused sharing")
+            } else {
+                lang.text("Đã chia sẻ lại", "Resumed sharing")
+            },
+            share.name
+        ));
+        self.dirty = true;
+        self.save();
+    }
+
     fn confirm_remove_share(&mut self, index: usize) {
         let lang = self.config.language;
         let share = &self.config.folders[index];
         let confirmed = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title(lang.text("Bỏ chia sẻ thư mục", "Stop sharing folder"))
+            .set_title(lang.text("Bỏ chia sẻ thư mục", "Remove shared folder"))
             .set_description(format!(
                 "{}
 
 {}",
                 share.path.display(),
                 lang.text(
-                    "Thư mục sẽ không còn được chia sẻ. Tệp trên máy tính vẫn được giữ.",
-                    "This folder will no longer be shared. Local files will be kept."
+                    "Thư mục sẽ bị gỡ khỏi danh sách chia sẻ. Tệp trên máy tính vẫn được giữ.",
+                    "The folder will be removed from the share list. Local files will be kept."
                 ),
             ))
             .set_buttons(rfd::MessageButtons::YesNo)
@@ -2183,13 +2275,8 @@ impl App {
                     {
                         self.page = page;
                         self.notice = None;
-                        if page == Page::Transfer
-                            && self.server.is_some()
-                            && self.config.lan
-                            && self.after_stop.is_none()
-                            && self.active_transfer_qr().is_none()
-                        {
-                            self.create_transfer_qr(ctx);
+                        if page == Page::Transfer {
+                            self.ensure_transfer_qr(ctx);
                         }
                     }
                 }
@@ -2377,6 +2464,7 @@ impl eframe::App for App {
                         Page::About => self.about_page(ui),
                     });
             });
+        self.local_devices_dialog(ctx);
     }
 }
 

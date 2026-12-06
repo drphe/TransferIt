@@ -66,14 +66,18 @@ impl App {
         }
     }
 
-    pub(super) fn poll_local_send(&mut self, ui: &Ui) {
-        ui.ctx().request_repaint_after(Duration::from_millis(400));
+    pub(super) fn poll_local_send(&mut self, ctx: &Context) {
+        ctx.request_repaint_after(Duration::from_millis(400));
         if self
             .local_send
             .as_ref()
             .is_some_and(LocalSend::listener_finished)
         {
             self.local_send = None;
+        }
+        if self.local_send.is_none() && self.local_outgoing.is_none() && self.local_target.is_some()
+        {
+            self.choose_local_target(None, ctx);
         }
         if self
             .local_lookup
@@ -82,114 +86,162 @@ impl App {
         {
             let task = self.local_lookup.take().unwrap();
             match self.runtime.block_on(task) {
-                Ok(Ok(peer)) => {
-                    self.local_target = Some(peer);
-                    self.local_pin.clear();
-                    self.local_address_edit = None;
+                Ok(Ok(peer)) => self.choose_local_target(Some(peer), ctx),
+                Ok(Err(error)) => {
+                    let message = self.config.language.text(
+                        "Không tìm thấy thiết bị ở địa chỉ đã nhập.",
+                        "No LocalSend device answered at that address.",
+                    );
+                    self.local_lookup_error = Some(message.into());
+                    self.log.add(format_args!("LocalSend · {error:#}"));
                 }
-                Ok(Err(error)) => self.report(error.context(self.config.language.text(
-                    "Không tìm thấy thiết bị ở địa chỉ đã nhập",
-                    "No LocalSend device answered at that address",
-                ))),
-                Err(error) => self.report(error.into()),
+                Err(error) => self.local_lookup_error = Some(error.to_string()),
             }
         }
     }
 
-    pub(super) fn local_target_picker(&mut self, ui: &mut Ui) {
+    fn choose_local_target(&mut self, peer: Option<Peer>, ctx: &Context) {
+        self.local_target = peer;
+        self.local_pin.clear();
+        self.close_local_devices();
+        self.ensure_transfer_qr(ctx);
+    }
+
+    fn close_local_devices(&mut self) {
+        self.local_dialog = false;
+        self.local_address_edit = None;
+        self.local_lookup_error = None;
+        if let Some(task) = self.local_lookup.take() {
+            task.abort();
+        }
+    }
+
+    pub(super) fn scan_local_devices(&mut self) {
+        if self.local_send.is_none() {
+            self.local_attempted = false;
+            self.ensure_local_send();
+        }
+        if let Some(local) = &self.local_send {
+            local.refresh();
+        }
+    }
+
+    pub(super) fn local_devices_dialog(&mut self, ctx: &Context) {
+        if !self.local_dialog {
+            return;
+        }
+        if self.page != Page::Transfer
+            || self.transfer_mode != TransferMode::Send
+            || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.close_local_devices();
+            return;
+        }
+
         let lang = self.config.language;
-        let manual = lang.text("Thủ công (quét QR)", "Manual (scan QR)");
-        let peers = self
-            .local_send
-            .as_ref()
-            .map(LocalSend::peers)
-            .unwrap_or_default();
+        let mut open = true;
         let mut choice = None;
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-            egui::ComboBox::from_id_salt("transfer-target")
-                .width(205.0)
-                .selected_text(
-                    self.local_target
-                        .as_ref()
-                        .map_or(manual, |peer| peer.info.alias.as_str()),
-                )
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.local_target.is_none(), manual)
-                        .pointer()
+        egui::Window::new("LocalSend")
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .min_width(365.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if button(
+                        ui,
+                        Icon::Refresh,
+                        lang.text("Quét lại", "Scan again"),
+                        ButtonStyle::Secondary,
+                    )
+                    .clicked()
+                    {
+                        self.scan_local_devices();
+                    }
+                    if self.local_send.is_some()
+                        && button(
+                            ui,
+                            Icon::Plus,
+                            lang.text("Nhập IP", "Enter IP"),
+                            ButtonStyle::Choice {
+                                selected: self.local_address_edit.is_some(),
+                            },
+                        )
                         .clicked()
                     {
-                        choice = Some(None);
-                    }
-                    if peers.is_empty() {
-                        ui.label(lang.text(
-                            "Chưa tìm thấy thiết bị LocalSend",
-                            "No LocalSend devices found",
-                        ));
-                    }
-                    for peer in peers {
-                        let selected = self
-                            .local_target
-                            .as_ref()
-                            .is_some_and(|other| peer.same_device(other));
-                        if ui
-                            .selectable_label(
-                                selected,
-                                format!("{} · {}", peer.info.alias, peer.addr.ip()),
-                            )
-                            .pointer()
-                            .clicked()
-                        {
-                            choice = Some(Some(peer));
+                        if self.local_address_edit.is_some() {
+                            self.local_address_edit = None;
+                            self.local_lookup_error = None;
+                            if let Some(task) = self.local_lookup.take() {
+                                task.abort();
+                            }
+                        } else {
+                            self.local_address_edit = Some(String::new());
                         }
                     }
-                })
-                .response
-                .pointer();
-        });
-        if let Some(choice) = choice {
-            self.local_target = choice;
-            self.local_pin.clear();
+                });
+                self.local_address_form(ui);
+                ui.separator();
+
+                let peers = self
+                    .local_send
+                    .as_ref()
+                    .map(LocalSend::peers)
+                    .unwrap_or_default();
+                if peers.is_empty() {
+                    ui.label(if self.local_send.is_some() {
+                        lang.text(
+                            "Chưa tìm thấy thiết bị LocalSend.",
+                            "No LocalSend devices found.",
+                        )
+                    } else {
+                        lang.text("LocalSend chưa hoạt động.", "LocalSend is unavailable.")
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(168.0)
+                        .show(ui, |ui| {
+                            for peer in peers {
+                                let selected = self
+                                    .local_target
+                                    .as_ref()
+                                    .is_some_and(|other| peer.same_device(other));
+                                let label = format!("{} · {}", peer.info.alias, peer.addr.ip());
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), CONTROL_HEIGHT],
+                                        egui::Button::selectable(selected, &label).truncate(),
+                                    )
+                                    .pointer()
+                                    .on_hover_text(&label)
+                                    .clicked()
+                                {
+                                    choice = Some(Some(peer));
+                                }
+                            }
+                        });
+                }
+                ui.separator();
+                if button(
+                    ui,
+                    Icon::Qr,
+                    lang.text("Dùng mã QR", "Use QR code"),
+                    ButtonStyle::Secondary,
+                )
+                .clicked()
+                {
+                    choice = Some(None);
+                }
+            });
+        if let Some(peer) = choice {
+            self.choose_local_target(peer, ctx);
+        } else if !open {
+            self.close_local_devices();
         }
     }
 
-    pub(super) fn local_discovery_actions(&mut self, ui: &mut Ui) {
-        let lang = self.config.language;
-        if button(
-            ui,
-            Icon::Link,
-            lang.text("Tìm lại", "Find again"),
-            ButtonStyle::Secondary,
-        )
-        .clicked()
-        {
-            if let Some(local) = &self.local_send {
-                local.refresh();
-            } else {
-                self.local_attempted = false;
-            }
-        }
-        if self.local_send.is_some()
-            && button(
-                ui,
-                Icon::Plus,
-                lang.text("Nhập IP", "Enter IP"),
-                ButtonStyle::Choice {
-                    selected: self.local_address_edit.is_some(),
-                },
-            )
-            .clicked()
-        {
-            if self.local_address_edit.is_none() {
-                self.local_address_edit = Some(String::new());
-            } else {
-                self.local_address_edit = None;
-            }
-        }
-    }
-
-    pub(super) fn local_address_form(&mut self, ui: &mut Ui) {
+    fn local_address_form(&mut self, ui: &mut Ui) {
         let Some(address) = &mut self.local_address_edit else {
             return;
         };
@@ -211,6 +263,7 @@ impl App {
         if self.local_lookup.is_some() {
             ui.spinner();
         } else if submit {
+            self.local_lookup_error = None;
             use std::net::{Ipv4Addr, SocketAddr};
             let raw = address.trim();
             let endpoint = raw
@@ -221,14 +274,19 @@ impl App {
                 (Ok(endpoint), Some(local)) if endpoint.is_ipv4() => {
                     self.local_lookup = Some(local.find(&self.runtime, endpoint));
                 }
-                _ => self.report(anyhow::anyhow!(
-                    "{}",
-                    lang.text(
-                        "Nhập địa chỉ IPv4 của thiết bị.",
-                        "Enter the device’s IPv4 address."
+                _ => {
+                    self.local_lookup_error = Some(
+                        lang.text(
+                            "Nhập địa chỉ IPv4 của thiết bị.",
+                            "Enter the device’s IPv4 address.",
+                        )
+                        .into(),
                     )
-                )),
+                }
             }
+        }
+        if let Some(error) = &self.local_lookup_error {
+            ui.colored_label(Palette::get(ui).error, error);
         }
     }
 
