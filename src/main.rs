@@ -3,6 +3,7 @@
 mod cloudflare;
 mod config;
 mod library;
+mod screen;
 mod server;
 mod transfer;
 #[cfg(windows)]

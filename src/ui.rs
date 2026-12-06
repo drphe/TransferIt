@@ -1,4 +1,6 @@
 mod local_transfer;
+#[cfg(windows)]
+mod screen_share;
 mod style;
 
 use crate::{
@@ -133,6 +135,7 @@ enum Page {
     Server,
     Transfer,
     Shares,
+    Screen,
     Logs,
     Settings,
     About,
@@ -144,6 +147,7 @@ impl Page {
             Self::Server => lang.text("Kết nối", "Connection"),
             Self::Transfer => lang.text("Truyền tệp", "File transfer"),
             Self::Shares => lang.text("Thư mục chia sẻ", "Shared folders"),
+            Self::Screen => lang.text("Màn hình phụ", "Second screen"),
             Self::Logs => lang.text("Nhật ký", "Activity log"),
             Self::Settings => lang.text("Cài đặt", "Settings"),
             Self::About => lang.text("Thông tin", "About"),
@@ -155,6 +159,7 @@ impl Page {
             Self::Server => Icon::Server,
             Self::Transfer => Icon::Transfer,
             Self::Shares => Icon::Folder,
+            Self::Screen => Icon::Monitor,
             Self::Logs => Icon::Logs,
             Self::Settings => Icon::Settings,
             Self::About => Icon::Info,
@@ -172,6 +177,10 @@ impl Page {
                 "Send and receive files with QR codes or LocalSend.",
             ),
             Self::Shares => lang.text("Quản lý các thư mục chia sẻ.", "Manage shared folders."),
+            Self::Screen => lang.text(
+                "Xem màn hình hoặc chương trình từ trình duyệt.",
+                "View a display or app window in a web browser.",
+            ),
             Self::Logs => lang.text(
                 "Theo dõi các yêu cầu máy chủ trong phiên hiện tại.",
                 "View server requests from the current session.",
@@ -299,6 +308,8 @@ struct App {
     transfer_kind: Kind,
     new_share_kind: ShareKind,
     editing_share: Option<usize>,
+    #[cfg(windows)]
+    screen_share: screen_share::Panel,
     note_draft: String,
     last_clipboard: Option<u64>,
     send_qr: Option<TransferQr>,
@@ -368,6 +379,8 @@ impl App {
             transfer_kind: Kind::File,
             new_share_kind: ShareKind::Media,
             editing_share: None,
+            #[cfg(windows)]
+            screen_share: screen_share::Panel::default(),
             note_draft: String::new(),
             last_clipboard: None,
             send_qr: None,
@@ -777,6 +790,9 @@ impl App {
                         .into()
                     }));
                     self.tunnel = None;
+                    if let Some(server) = &self.server {
+                        server.screens.stop(Some(crate::screen::Scope::Internet));
+                    }
                     break;
                 }
             }
@@ -788,6 +804,9 @@ impl App {
         if !self.config.cloudflare_sharing {
             self.tunnel = None;
             self.tunnel_status = TunnelStatus::Off;
+            if let Some(server) = &self.server {
+                server.screens.stop(Some(crate::screen::Scope::Internet));
+            }
             self.save();
         } else if self.server.is_some() {
             self.start_cloudflare();
@@ -1228,22 +1247,12 @@ impl App {
             };
             server.transfers.set_kind(&ticket, self.transfer_kind);
             let url = format!("{}{}", self.url(&host).trim_end_matches('/'), ticket.path);
-            let qr = qrcode::QrCode::new(url.as_bytes()).map_err(|_| {
+            let texture = qr_texture(ctx, "transfer-qr", &url).map_err(|_| {
                 anyhow::anyhow!(
                     "{}",
                     lang.text("Không tạo được mã QR", "Could not create a QR code")
                 )
             })?;
-            let width = qr.width() + 8;
-            let mut image = egui::ColorImage::filled([width, width], Color32::WHITE);
-            for y in 0..qr.width() {
-                for x in 0..qr.width() {
-                    if qr[(x, y)] == qrcode::Color::Dark {
-                        image.pixels[(y + 4) * width + x + 4] = Color32::BLACK;
-                    }
-                }
-            }
-            let texture = ctx.load_texture("transfer-qr", image, egui::TextureOptions::NEAREST);
             Ok(TransferQr {
                 url,
                 texture,
@@ -1822,8 +1831,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Sửa lỗi tìm thiết bị LocalSend khi phản hồi không kèm cổng hoặc giao thức.",
-                "Fix LocalSend discovery when the registration response omits the port and protocol.",
+                "Chia sẻ màn hình hoặc cửa sổ kèm tùy chọn âm thanh, qua LAN hoặc Cloudflare Tunnel.",
+                "Share a display or app window with optional audio over LAN or Cloudflare Tunnel.",
             ));
         });
     }
@@ -2253,6 +2262,7 @@ impl App {
                     Page::Server,
                     Page::Transfer,
                     Page::Shares,
+                    Page::Screen,
                     Page::Logs,
                     Page::Settings,
                     Page::About,
@@ -2453,12 +2463,41 @@ impl eframe::App for App {
                         Page::Server => self.server_page(ui),
                         Page::Transfer => self.transfer_page(ui),
                         Page::Shares => self.shares_page(ui),
+                        Page::Screen => self.screen_page(ui),
                         Page::Logs => self.logs_page(ui),
                         Page::Settings => self.settings_page(ui),
                         Page::About => self.about_page(ui),
                     });
             });
         self.local_devices_dialog(ctx);
+    }
+}
+
+fn qr_texture(
+    ctx: &Context,
+    name: &str,
+    url: &str,
+) -> Result<egui::TextureHandle, qrcode::types::QrError> {
+    let qr = qrcode::QrCode::new(url.as_bytes())?;
+    let width = qr.width() + 8;
+    let mut image = egui::ColorImage::filled([width, width], Color32::WHITE);
+    for y in 0..qr.width() {
+        for x in 0..qr.width() {
+            if qr[(x, y)] == qrcode::Color::Dark {
+                image.pixels[(y + 4) * width + x + 4] = Color32::BLACK;
+            }
+        }
+    }
+    Ok(ctx.load_texture(name, image, egui::TextureOptions::NEAREST))
+}
+
+#[cfg(not(windows))]
+impl App {
+    fn screen_page(&self, ui: &mut Ui) {
+        ui.label(self.config.language.text(
+            "Tính năng Màn hình phụ có trên Windows.",
+            "Second screen capture is available on Windows.",
+        ));
     }
 }
 

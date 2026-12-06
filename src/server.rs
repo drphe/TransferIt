@@ -91,6 +91,7 @@ struct Service {
     credentials: Vec<u8>,
     log: Log,
     transfers: crate::transfer::Transfers,
+    screens: crate::screen::Shares,
 }
 
 fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -318,7 +319,7 @@ async fn serve(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
-    logged_response(&state, peer.ip(), request).await
+    logged_response(&state, peer.ip(), crate::screen::Scope::Lan, request).await
 }
 
 async fn serve_cloudflare(
@@ -327,6 +328,7 @@ async fn serve_cloudflare(
     request: Request,
 ) -> Response {
     let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy();
+    let is_screen = path.starts_with(crate::screen::PREFIX);
     let mut response =
         if path.starts_with(crate::transfer::PREFIX) || path == crate::transfer::SCRIPT {
             StatusCode::NOT_FOUND.into_response()
@@ -346,25 +348,36 @@ async fn serve_cloudflare(
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<IpAddr>().ok())
                 .unwrap_or_else(|| peer.ip());
-            logged_response(&state, client, request).await
+            logged_response(&state, client, crate::screen::Scope::Internet, request).await
         };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, no-store"),
+        header::HeaderValue::from_static(if is_screen {
+            "private, no-store, no-transform"
+        } else {
+            "private, no-store"
+        }),
     );
     response
 }
 
-async fn logged_response(state: &Service, peer: IpAddr, request: Request) -> Response {
+async fn logged_response(
+    state: &Service,
+    peer: IpAddr,
+    scope: crate::screen::Scope,
+    request: Request,
+) -> Response {
     let device = client_device(request.headers());
     let method = request.method().clone();
     let path = request.uri().path();
     let uri = if path.starts_with(crate::transfer::PREFIX) {
         crate::transfer::PREFIX.to_owned()
+    } else if path.starts_with(crate::screen::PREFIX) {
+        crate::screen::PREFIX.to_owned()
     } else {
         path.to_owned()
     };
-    let response = respond(state, request).await;
+    let response = respond(state, scope, request).await;
     state.log.add(format_args!(
         "{device}{}   {method} {uri}   {}",
         peer,
@@ -373,7 +386,11 @@ async fn logged_response(state: &Service, peer: IpAddr, request: Request) -> Res
     response
 }
 
-async fn respond(state: &Service, request: Request) -> Response {
+async fn respond(state: &Service, scope: crate::screen::Scope, request: Request) -> Response {
+    let path = request.uri().path();
+    if path.starts_with(crate::screen::PREFIX) || path == crate::screen::SCRIPT {
+        return state.screens.respond(request.method(), path, scope);
+    }
     if request.uri().path().starts_with("/.") {
         if request.uri().path().starts_with(crate::transfer::PREFIX)
             || request.uri().path() == crate::transfer::SCRIPT
@@ -595,6 +612,7 @@ pub struct Server {
     service: Arc<Service>,
     pub finished: mpsc::Receiver<Result<()>>,
     pub transfers: crate::transfer::Transfers,
+    pub screens: crate::screen::Shares,
     traffic: Traffic,
 }
 
@@ -703,8 +721,10 @@ impl Server {
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
         let transfers = crate::transfer::Transfers::new(received);
+        let screens = crate::screen::Shares::default();
         let state = Arc::new(Service {
             transfers: transfers.clone(),
+            screens: screens.clone(),
             root,
             shares: shares.clone(),
             log: log.clone(),
@@ -750,6 +770,7 @@ impl Server {
             service: state,
             finished,
             transfers,
+            screens,
             traffic,
         })
     }
@@ -833,6 +854,7 @@ impl Server {
 
     pub fn stop(&self) {
         self.transfers.revoke();
+        self.screens.stop(None);
         self.handle.graceful_shutdown(Some(Duration::from_secs(2)));
     }
 }

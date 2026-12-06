@@ -32,6 +32,14 @@ Số phiên bản nằm dưới logo. Tab **Thông tin** hiển thị các thay 
 
 Trang gốc của máy chủ hiển thị các thư mục chia sẻ theo **Lưới** hoặc **Bảng**. Bấm tên thư mục để truy cập Media hoặc thư viện Document.
 
+### Màn hình phụ trên Windows
+
+Mở **Màn hình phụ**, chọn **Mạng LAN** hoặc **Internet**, rồi chọn một **Màn hình** hoặc **Chương trình** đang mở. Chọn **Chia sẻ cả âm thanh** trước khi bấm **Bắt đầu chia sẻ** nếu muốn truyền tiếng từ thiết bị phát mặc định của Windows. Trên điện thoại, quét mã QR bằng trình duyệt và bấm **Bật âm thanh** để nghe. Với LAN, máy chủ phải đang chạy và cho phép truy cập LAN. Với Internet, chờ Cloudflare Tunnel cấp địa chỉ trước khi bắt đầu.
+
+Mã QR mở phiên xem mới trong 10 phút. **Tạo mã mới** đổi liên kết mà phiên đang xem vẫn tiếp tục. **Dừng chia sẻ** đóng phiên cho tất cả thiết bị. Mỗi phiên hỗ trợ tối đa bốn thiết bị xem cùng lúc. Khi chia sẻ một chương trình, giữ cửa sổ mở. Một số chương trình tăng tốc GPU có thể yêu cầu chia sẻ cả màn hình thay vì cửa sổ.
+
+Để kéo thả cửa sổ sang điện thoại, Windows cần nhận diện một màn hình thứ hai. Gắn đầu giả lập HDMI hoặc cài **Virtual Display Driver** có chữ ký, mở **Cài đặt màn hình Windows** và chọn **Mở rộng**. Bấm **Quét lại** trong TranferIt, chọn màn hình thứ hai và bắt đầu chia sẻ. [Cài driver màn hình ảo](https://github.com/VirtualDrivers/Virtual-Display-Driver#quick-start) · [Deskreen](https://github.com/pavlobu/deskreen)
+
 ### Kiểu chia sẻ
 
 - **Media** giữ cách truy cập WebDAV thông thường, ví dụ để ứng dụng nhạc hoặc video mở dữ liệu. Thư mục đã lưu từ phiên bản trước mặc định thuộc kiểu này.
