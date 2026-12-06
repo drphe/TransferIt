@@ -151,6 +151,7 @@ impl App {
         let lang = self.config.language;
         let mut open = true;
         let mut choice = None;
+        let frame = Frame::window(&ctx.style()).inner_margin(Margin::symmetric(20, 16));
         egui::Window::new("LocalSend")
             .open(&mut open)
             .title_bar(false)
@@ -158,6 +159,7 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .min_width(365.0)
+            .frame(frame)
             .show(ctx, |ui| {
                 popup_header(ui, "LocalSend", lang.text("Đóng", "Close"));
                 ui.horizontal_wrapped(|ui| {

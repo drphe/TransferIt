@@ -1923,8 +1923,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Cloudflare dùng đường dẫn connector cố định và tự chọn QUIC hoặc HTTP/2 theo mặc định.",
-                "Cloudflare uses a fixed connector path and automatically selects QUIC or HTTP/2 by default.",
+                "Popup LocalSend ở tab Truyền tệp có thêm khoảng đệm quanh nội dung.",
+                "The LocalSend popup in File transfer has more padding around its content.",
             ));
         });
     }
