@@ -1831,8 +1831,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Con trỏ ổn định hơn, thêm xoay và cách lấp đầy màn hình, tự đóng phiên QR khi mất kết nối.",
-                "A steadier cursor, screen rotation and fit modes, and automatic QR session closure on disconnect.",
+                "Ẩn thanh công cụ khi xem toàn màn hình. Mở nút bánh răng để đổi cách hiển thị, chỉnh âm thanh hoặc thoát.",
+                "Hide the toolbar in fullscreen. Use the settings button for scaling, audio, or exiting fullscreen.",
             ));
         });
     }

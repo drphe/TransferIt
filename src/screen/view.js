@@ -7,6 +7,11 @@ const status = document.querySelector('#status');
 const sound = document.querySelector('#sound');
 const full = document.querySelector('#full');
 const fit = document.querySelector('#fit');
+const actions = document.querySelector('.actions');
+const viewOptions = document.querySelector('#view-options');
+const fullControls = document.querySelector('#full-controls');
+const fullSettings = document.querySelector('#full-settings');
+const fullOptions = document.querySelector('#full-options');
 const AudioPlayer = window.AudioContext || window.webkitAudioContext;
 const connection = new AbortController();
 let audio;
@@ -24,7 +29,8 @@ const lost = qrSession(document.querySelector('#disconnect'), () => {
   connection.abort();
   clearPicture();
   status.hidden = true;
-  document.querySelector('.actions').hidden = true;
+  actions.hidden = true;
+  fullControls.hidden = true;
   audio?.close().catch(() => {});
 });
 
@@ -44,25 +50,57 @@ function layout() {
   surface.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
 }
 
+function showFullOptions(open) {
+  fullOptions.hidden = !open;
+  fullSettings.setAttribute('aria-expanded', String(open));
+}
+
 function setImmersive(enabled) {
+  if (enabled === document.body.classList.contains('immersive')) return;
   document.body.classList.toggle('immersive', enabled);
-  full.setAttribute('aria-pressed', String(enabled));
-  full.textContent = enabled ? 'Thoát toàn màn hình' : 'Toàn màn hình';
+  fullControls.hidden = !enabled || connection.signal.aborted;
+  showFullOptions(false);
+  if (enabled) {
+    fullOptions.prepend(viewOptions);
+    fullSettings.focus({preventScroll: true});
+  } else {
+    full.before(viewOptions);
+    if (!connection.signal.aborted) full.focus({preventScroll: true});
+  }
   layout();
 }
 
 full.addEventListener('click', async () => {
-  if (document.body.classList.contains('immersive')) {
-    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-    setImmersive(false);
-    return;
-  }
   setImmersive(true);
   if (document.fullscreenEnabled) {
     try {
       await document.documentElement.requestFullscreen();
       nativeFullscreen = true;
     } catch { /* The in-page viewer still fills the available viewport. */ }
+  }
+});
+
+async function exitFullscreen() {
+  if (document.fullscreenElement) {
+    try { await document.exitFullscreen(); }
+    catch { return; }
+  }
+  setImmersive(false);
+}
+
+document.querySelector('#exit-full').addEventListener('click', exitFullscreen);
+fullSettings.addEventListener('click', () => showFullOptions(fullOptions.hidden));
+document.addEventListener('pointerdown', event => {
+  if (!fullOptions.hidden && !fullControls.contains(event.target)) showFullOptions(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !document.body.classList.contains('immersive')) return;
+  if (!fullOptions.hidden) {
+    event.preventDefault();
+    showFullOptions(false);
+    fullSettings.focus({preventScroll: true});
+  } else if (!document.fullscreenElement) {
+    void exitFullscreen();
   }
 });
 
