@@ -40,9 +40,33 @@ func emit(e event) {
 	_ = json.NewEncoder(os.Stdout).Encode(e)
 }
 
+type copyBuffers struct {
+	sync.Pool
+}
+
+func (p *copyBuffers) Get() []byte       { return p.Pool.Get().([]byte) }
+func (p *copyBuffers) Put(buffer []byte) { p.Pool.Put(buffer) }
+
+func funnelHTTPServer(handler http.Handler, getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       time.Minute,
+		TLSConfig: &tls.Config{
+			GetCertificate: getCertificate,
+			MinVersion:     tls.VersionTLS12,
+			NextProtos:     []string{"h2", "http/1.1"},
+		},
+	}
+}
+
 func sharingProxy(backend *url.URL, certPath string) (http.Handler, error) {
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
 	if backend.Scheme == "https" {
@@ -58,6 +82,9 @@ func sharingProxy(backend *url.URL, certPath string) (http.Handler, error) {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(backend)
 	proxy.Transport = transport
+	proxy.BufferPool = &copyBuffers{Pool: sync.Pool{
+		New: func() any { return make([]byte, 128*1024) },
+	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/.transfer/") || r.URL.Path == "/.transfer.js" {
 			http.NotFound(w, r)
@@ -105,7 +132,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 	portText := strconv.Itoa(int(port))
-	listener, err := node.ListenFunnel("tcp", ":"+portText)
+	server := funnelHTTPServer(handler, client.GetCertificate)
+	listener, err := node.ListenFunnel("tcp", ":"+portText, tsnet.FunnelTLSConfig(server.TLSConfig))
 	if err != nil {
 		return fmt.Errorf("could not enable Funnel (check the tailnet Funnel policy): %w", err)
 	}
@@ -122,7 +150,6 @@ func run(ctx context.Context) error {
 		host = net.JoinHostPort(host, portText)
 	}
 	emit(event{Kind: "ready", Value: "https://" + host + "/", IP: ip.String()})
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	go func() {
 		<-ctx.Done()
 		_ = server.Close()

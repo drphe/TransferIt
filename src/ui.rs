@@ -845,7 +845,7 @@ impl App {
         }
     }
 
-    fn address_row(&mut self, ui: &mut Ui, address: &str, label: &str, show_open: bool) {
+    fn address_row(&mut self, ui: &mut Ui, address: &str, label: &str) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
         control_row(ui, |ui| {
@@ -861,18 +861,17 @@ impl App {
                     lang.text("Đã sao chép URL.", "URL copied."),
                 );
             }
-            if show_open
-                && ui
-                    .add_enabled_ui(self.server.is_some() && self.after_stop.is_none(), |ui| {
-                        button(
-                            ui,
-                            Icon::ExternalLink,
-                            lang.text("Mở", "Open"),
-                            ButtonStyle::Secondary,
-                        )
-                    })
-                    .inner
-                    .clicked()
+            if ui
+                .add_enabled_ui(self.server.is_some() && self.after_stop.is_none(), |ui| {
+                    button(
+                        ui,
+                        Icon::ExternalLink,
+                        lang.text("Mở", "Open"),
+                        ButtonStyle::Secondary,
+                    )
+                })
+                .inner
+                .clicked()
             {
                 if let Err(error) = webbrowser::open(address) {
                     self.report(anyhow::Error::new(error).context(
@@ -901,26 +900,21 @@ impl App {
                 17.0,
             );
             if let Some((url, tailscale_ip)) = &public {
-                self.address_row(ui, url, lang.text("Sao chép URL", "Copy URL"), true);
+                self.address_row(ui, url, lang.text("Sao chép URL", "Copy URL"));
                 if tailscale_ip.parse::<std::net::Ipv4Addr>().is_ok() {
                     ui.label(
                         RichText::new(format!("Tailscale IP  {tailscale_ip}")).color(palette.muted),
                     );
                 }
-                ui.label(RichText::new(lang.text(
-                    "Tailscale Funnel cung cấp liên kết HTTPS công khai. Người nhận dùng tên đăng nhập và mật khẩu để xem hoặc tải tệp.",
-                    "Tailscale Funnel provides a public HTTPS link. Recipients sign in with the sharing username and password to view or download files."
-                )).color(palette.muted));
                 ui.separator();
                 ui.label(lang.text("Địa chỉ trong mạng nội bộ", "Local network address"));
             }
-            self.address_row(ui, &endpoint, lang.text("Sao chép URL", "Copy URL"), true);
+            self.address_row(ui, &endpoint, lang.text("Sao chép URL", "Copy URL"));
             if let (Some(_), Some(ip)) = (&host, ip) {
                 self.address_row(
                     ui,
                     &self.url(&ip.to_string()),
                     lang.text("Sao chép IP", "Copy IP"),
-                    false,
                 );
             }
             match &self.funnel_status {
@@ -1709,9 +1703,8 @@ impl App {
                 17.0,
             ));
             for change in [
-                lang.text("LocalSend hỗ trợ phát hiện thiết bị trên nhiều bộ điều hợp mạng và tìm trực tiếp theo IP.", "LocalSend discovers devices on multiple network adapters and can search by IP."),
-                lang.text("Danh sách thư mục có chế độ chỉnh sửa mở ngay trong từng mục.", "Shared folders now have an editor that opens within each list item."),
-                lang.text("Sắp xếp lại tab Kết nối và rút gọn nhãn làm mới máy chủ trong khay.", "Reorganized Connection and shortened the tray refresh label."),
+                lang.text("Mở địa chỉ IP máy chủ trực tiếp từ tab Kết nối.", "Open the server IP address directly from Connection."),
+                lang.text("Tối ưu đọc tệp chia sẻ và dùng HTTP/2 cho các kết nối Funnel hỗ trợ.", "Improved shared file streaming and added HTTP/2 for compatible Funnel connections."),
             ] {
                 ui.label(format!("• {change}"));
             }
@@ -2007,20 +2000,6 @@ impl App {
                         .clicked()
                     {
                         self.log.clear();
-                    }
-                    if self.server.is_some()
-                        && button(
-                            ui,
-                            Icon::Link,
-                            lang.text("Sao chép URL", "Copy URL"),
-                            ButtonStyle::Secondary,
-                        )
-                        .clicked()
-                    {
-                        let hostname = self.config.hostname().ok().flatten();
-                        let ip = self.config.lan.then(server::local_ip).flatten();
-                        let url = self.server_endpoint(hostname.as_deref(), ip);
-                        self.copy_address(url, lang.text("Đã sao chép URL.", "URL copied."));
                     }
                     if button(
                         ui,

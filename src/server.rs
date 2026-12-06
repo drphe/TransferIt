@@ -145,6 +145,7 @@ impl SharedFolders {
         let mut builder = DavHandler::builder()
             .filesystem(LocalFs::new(&base, false, false, false))
             .strip_prefix(&prefix)
+            .read_buf_size(128 * 1024)
             .hide_symlinks(true)
             .autoindex(true);
         if folder.readonly {

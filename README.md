@@ -55,7 +55,9 @@ Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết n�
 
 Trong **Kết nối**, bật **Bật chia sẻ từ xa** để khởi động Tailscale Funnel. Đăng nhập Tailscale lần đầu trong trình duyệt. Trạng thái đăng nhập được lưu tại `%LOCALAPPDATA%\MiniWebDAV\tailscale`. Tailnet cần bật MagicDNS, chứng chỉ HTTPS và cấp quyền Funnel cho thiết bị. Nếu tab **Kết nối** báo đang chờ, mở nút cài đặt tương ứng để phê duyệt thiết bị hoặc cấp quyền. Giữ **Bật chia sẻ từ xa** trong lúc thao tác để Tranferit tự tiếp tục khi quyền cập nhật. Sau khi kết nối, địa chỉ máy chủ hiển thị liên kết HTTPS công khai và IP Tailscale riêng của Tranferit. Người nhận mở liên kết bằng trình duyệt và dùng tên đăng nhập, mật khẩu của máy chủ để xem hoặc tải tệp. Tắt ô chọn hoặc dừng máy chủ để đóng liên kết. [Yêu cầu bật Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 
-Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký hoặc URL của máy chủ và sẽ thấy thông báo xác nhận.
+Tốc độ tải qua URL Funnel chịu giới hạn băng thông của relay Tailscale và tốc độ tải lên của đường truyền máy chủ. Để so sánh phần đường truyền, thử tải cùng tệp bằng địa chỉ IP LAN khi hai thiết bị cùng mạng. [Giới hạn Tailscale Funnel](https://tailscale.com/kb/1223/funnel#limitations)
+
+Trên Windows, bấm **X** để ẩn cửa sổ và tiếp tục phục vụ. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký và sẽ thấy thông báo xác nhận.
 
 Tranferit đọc lại cấu hình của MiniTranfer, gồm mật khẩu WebDAV, tại `%LOCALAPPDATA%\MiniWebDAV\settings-rust.json`. Nếu tệp chưa có, ứng dụng có thể đọc cấu hình Python `config_v3.json` trong cùng thư mục. Nhật ký lưu tối đa 250 mục trong bộ nhớ của phiên hiện tại.
 
