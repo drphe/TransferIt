@@ -1923,8 +1923,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Popup LocalSend ở tab Truyền tệp có thêm khoảng đệm quanh nội dung.",
-                "The LocalSend popup in File transfer has more padding around its content.",
+                "Giữ Ctrl và bấm × trên cửa sổ chính để thoát hẳn TranferIt.",
+                "Hold Ctrl and click × on the main window to quit TranferIt.",
             ));
         });
     }

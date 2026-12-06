@@ -16,6 +16,7 @@ use windows_sys::Win32::{
         Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState},
     },
     UI::{
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL},
         Shell::{
             DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
             NIM_DELETE, NIM_MODIFY, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
@@ -57,6 +58,7 @@ struct State {
     received: RefCell<ReceivedNotifications>,
     hidden: Cell<bool>,
     quitting: Cell<bool>,
+    ctrl_close_click: Cell<bool>,
     subclass_set: Cell<bool>,
 }
 
@@ -167,6 +169,7 @@ impl Tray {
                 received: RefCell::default(),
                 hidden: Cell::new(false),
                 quitting: Cell::new(false),
+                ctrl_close_click: Cell::new(false),
                 subclass_set: Cell::new(false),
             });
             let class_info = WNDCLASSW {
@@ -400,6 +403,25 @@ unsafe extern "system" fn main_proc(
     unsafe {
         let state = &*(data as *const State);
         match message {
+            WM_NCLBUTTONDOWN
+                if wparam == HTCLOSE as usize && GetKeyState(VK_CONTROL.into()) < 0 =>
+            {
+                // Let Windows track the click and send SC_CLOSE only if it completes.
+                let previous = state.ctrl_close_click.replace(true);
+                let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                state.ctrl_close_click.set(previous);
+                return result;
+            }
+            WM_SYSCOMMAND
+                if state.ctrl_close_click.get()
+                    && !state.quitting.get()
+                    && (wparam & 0xfff0) == SC_CLOSE as usize =>
+            {
+                if !(state.callback)(Action::Quit) {
+                    return 0;
+                }
+                state.quitting.set(true);
+            }
             WM_CLOSE if !state.quitting.get() => {
                 if (state.callback)(Action::Hide) {
                     state.hidden.set(true);
