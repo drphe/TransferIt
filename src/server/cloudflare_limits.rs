@@ -17,6 +17,7 @@ const MAX_IN_FLIGHT: usize = 256;
 const MAX_TRACKED_IPS: usize = 2048;
 const IP_IDLE: Duration = Duration::from_secs(30);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(5);
+const DENIAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 pub(super) struct Limits(Mutex<State>);
 
@@ -27,6 +28,13 @@ struct State {
     clients: HashMap<IpAddr, Client>,
     global_rate: Bucket,
     pruned_at: Instant,
+    last_denial_report: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Denial {
+    Quiet,
+    Report,
 }
 
 struct Client {
@@ -63,6 +71,19 @@ impl Bucket {
     }
 }
 
+impl State {
+    fn deny(&mut self, now: Instant) -> Denial {
+        if self
+            .last_denial_report
+            .is_some_and(|last| now.saturating_duration_since(last) < DENIAL_LOG_INTERVAL)
+        {
+            return Denial::Quiet;
+        }
+        self.last_denial_report = Some(now);
+        Denial::Report
+    }
+}
+
 impl Limits {
     pub(super) fn new(devices: u16) -> Arc<Self> {
         let now = Instant::now();
@@ -73,6 +94,7 @@ impl Limits {
             clients: HashMap::new(),
             global_rate: Bucket::new(180.0, 90.0, now),
             pruned_at: now,
+            last_denial_report: None,
         })))
     }
 
@@ -80,7 +102,7 @@ impl Limits {
         self.0.lock().unwrap().devices = usize::from(devices);
     }
 
-    pub(super) fn admit(self: &Arc<Self>, ip: IpAddr, now: Instant) -> Option<Permit> {
+    pub(super) fn admit(self: &Arc<Self>, ip: IpAddr, now: Instant) -> Result<Permit, Denial> {
         let ip = ip.to_canonical();
         let state = &mut *self.0.lock().unwrap();
         if now.saturating_duration_since(state.pruned_at) >= PRUNE_INTERVAL {
@@ -91,7 +113,7 @@ impl Limits {
             state.pruned_at = now;
         }
         if state.clients.len() >= MAX_TRACKED_IPS && !state.clients.contains_key(&ip) {
-            return None;
+            return Err(state.deny(now));
         }
         let client = state.clients.entry(ip).or_insert_with(|| Client {
             in_flight: 0,
@@ -105,12 +127,12 @@ impl Limits {
             || (starting_device && state.active_devices >= state.devices)
             || !state.global_rate.take(now)
         {
-            return None;
+            return Err(state.deny(now));
         }
         client.in_flight += 1;
         state.in_flight += 1;
         state.active_devices += usize::from(starting_device);
-        Some(Permit {
+        Ok(Permit {
             ip,
             limits: self.clone(),
         })
@@ -185,14 +207,14 @@ mod tests {
         let active: Vec<_> = (0..MAX_REQUESTS_PER_IP)
             .map(|_| limits.admit(ip, now).unwrap())
             .collect();
-        assert!(limits.admit(ip, now).is_none());
+        assert_eq!(limits.admit(ip, now).err(), Some(Denial::Report));
         drop(active);
         for _ in (MAX_REQUESTS_PER_IP + 1)..48 {
-            assert!(limits.admit(ip, now).is_some());
+            assert!(limits.admit(ip, now).is_ok());
         }
-        assert!(limits.admit(ip, now).is_none());
-        assert!(limits.admit(other, now).is_some());
-        assert!(limits.admit(ip, now + Duration::from_secs(1)).is_some());
+        assert_eq!(limits.admit(ip, now).err(), Some(Denial::Quiet));
+        assert!(limits.admit(other, now).is_ok());
+        assert!(limits.admit(ip, now + Duration::from_secs(1)).is_ok());
     }
 
     #[test]
@@ -200,10 +222,10 @@ mod tests {
         let limits = Limits::new(10);
         let now = Instant::now();
         for last in 1..=180 {
-            assert!(limits.admit(IpAddr::from([192, 0, 2, last]), now).is_some());
+            assert!(limits.admit(IpAddr::from([192, 0, 2, last]), now).is_ok());
         }
         let next = IpAddr::from([192, 0, 2, 181]);
-        assert!(limits.admit(next, now).is_none());
-        assert!(limits.admit(next, now + Duration::from_secs(1)).is_some());
+        assert_eq!(limits.admit(next, now).err(), Some(Denial::Report));
+        assert!(limits.admit(next, now + Duration::from_secs(1)).is_ok());
     }
 }

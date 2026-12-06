@@ -84,7 +84,7 @@ impl Tunnel {
                 "--loglevel",
                 "info",
                 "--protocol",
-                "auto",
+                config.cloudflare_protocol.argument(),
                 "--metrics",
                 "127.0.0.1:0",
             ])

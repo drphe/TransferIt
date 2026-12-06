@@ -2,7 +2,7 @@ mod cloudflare_limits;
 pub(crate) mod local_tls;
 mod traffic;
 
-use cloudflare_limits::Limits;
+use cloudflare_limits::{Denial, Limits};
 use traffic::Traffic;
 pub use traffic::TrafficTotals;
 
@@ -335,16 +335,28 @@ async fn serve_cloudflare(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<IpAddr>().ok())
         .unwrap_or_else(|| peer.ip());
-    let Some(permit) = limits.admit(client, Instant::now()) else {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [
-                (header::RETRY_AFTER, "1"),
-                (header::CACHE_CONTROL, "private, no-store"),
-            ],
-            "Cloudflare sharing is busy. Try again shortly.",
-        )
-            .into_response();
+    let permit = match limits.admit(client, Instant::now()) {
+        Ok(permit) => permit,
+        Err(denial) => {
+            if denial == Denial::Report {
+                let message = state.log.language().text(
+                    "Đã chạm giới hạn thiết bị hoặc yêu cầu (429)",
+                    "Device or request limit reached (429)",
+                );
+                state
+                    .log
+                    .add(format_args!("Cloudflare Tunnel · {client} · {message}"));
+            }
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [
+                    (header::RETRY_AFTER, "1"),
+                    (header::CACHE_CONTROL, "private, no-store"),
+                ],
+                "Cloudflare sharing is busy. Try again shortly.",
+            )
+                .into_response();
+        }
     };
     let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy();
     let is_screen = path.starts_with(crate::screen::PREFIX);
@@ -363,9 +375,10 @@ async fn serve_cloudflare(
         } else {
             logged_response(&state, client, crate::screen::Scope::Internet, request).await
         };
+    let response_has_ranges = response.headers().contains_key(header::ACCEPT_RANGES);
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static(if is_screen {
+        header::HeaderValue::from_static(if is_screen || response_has_ranges {
             "private, no-store, no-transform"
         } else {
             "private, no-store"
@@ -1021,7 +1034,8 @@ mod tests {
     {
         let runtime = Runtime::new()?;
         let files = tempfile::tempdir()?;
-        fs::write(files.path().join("audio.bin"), b"123456789")?;
+        let audio: Vec<u8> = (0..384 * 1024).map(|offset| (offset % 251) as u8).collect();
+        fs::write(files.path().join("test audio.wav"), &audio)?;
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = socket.local_addr()?.port().to_string();
         drop(socket);
@@ -1045,21 +1059,37 @@ mod tests {
                 .no_proxy()
                 .timeout(Duration::from_secs(3))
                 .build()?;
-            let url = format!("http://{}/media/audio.bin", origin.addr);
+            let url = format!("http://{}/media/test%20audio.wav", origin.addr);
             assert_eq!(client.get(&url).send().await?.status(), 401);
             let response = client
                 .get(&url)
                 .basic_auth("guest", Some("test"))
-                .header(header::RANGE, "bytes=2-5")
+                .header(header::RANGE, "bytes=0-1")
                 .send()
                 .await?;
             assert_eq!(response.status(), 206);
-            assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-5/9");
+            assert_eq!(
+                response.headers()[header::CONTENT_RANGE],
+                format!("bytes 0-1/{}", audio.len())
+            );
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
-                "private, no-store"
+                "private, no-store, no-transform"
             );
-            assert_eq!(response.bytes().await?.as_ref(), b"3456");
+            assert_eq!(response.bytes().await?.as_ref(), &audio[..2]);
+            let response = client
+                .get(&url)
+                .basic_auth("guest", Some("test"))
+                .header(header::RANGE, "bytes=2-")
+                .send()
+                .await?;
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(
+                response.headers()[header::CONTENT_LENGTH],
+                (audio.len() - 2).to_string()
+            );
+            assert_eq!(response.bytes().await?.as_ref(), &audio[2..]);
             assert_eq!(
                 client
                     .put(&url)
@@ -1080,7 +1110,7 @@ mod tests {
                     404
                 );
             }
-            assert_eq!(fs::read(files.path().join("audio.bin"))?, b"123456789");
+            assert_eq!(fs::read(files.path().join("test audio.wav"))?, audio);
             Ok(())
         })
     }

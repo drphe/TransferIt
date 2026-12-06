@@ -5,7 +5,7 @@ mod style;
 
 use crate::{
     cloudflare::{self, Connection as TunnelConnection, Event as TunnelEvent, Tunnel},
-    config::{Config, Language, Share, ShareKind, Theme, TunnelMode},
+    config::{CloudflareProtocol, Config, Language, Share, ShareKind, Theme, TunnelMode},
     server::{self, Log, Server, TrafficTotals},
     transfer::{
         Kind,
@@ -289,6 +289,7 @@ struct App {
     cloudflare_dialog: bool,
     cloudflare_token_edit: String,
     cloudflare_devices_edit: u16,
+    cloudflare_protocol_edit: CloudflareProtocol,
     local_send: Option<LocalSend>,
     local_attempted: bool,
     local_destination: bool,
@@ -343,6 +344,7 @@ impl App {
         }
         let local_name_edit = config.local_name.clone();
         let cloudflare_devices_edit = config.cloudflare_device_limit();
+        let cloudflare_protocol_edit = config.cloudflare_protocol;
         #[cfg(windows)]
         let (received_sender, received_files) = mpsc::channel();
         Self {
@@ -362,6 +364,7 @@ impl App {
             cloudflare_dialog: false,
             cloudflare_token_edit: String::new(),
             cloudflare_devices_edit,
+            cloudflare_protocol_edit,
             local_send: None,
             local_attempted: false,
             local_destination: false,
@@ -929,6 +932,37 @@ impl App {
                 });
                 ui.add_space(6.0);
                 control_row(ui, |ui| {
+                    ui.label(lang.text("Kết nối tới Cloudflare", "Connection to Cloudflare"));
+                    let auto = lang.text("Tự động (QUIC/HTTP/2)", "Auto (QUIC/HTTP/2)");
+                    egui::ComboBox::from_id_salt("cloudflare-transport")
+                        .selected_text(match self.cloudflare_protocol_edit {
+                            CloudflareProtocol::Http2 => "HTTP/2 (TCP)",
+                            CloudflareProtocol::Auto => auto,
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.cloudflare_protocol_edit,
+                                CloudflareProtocol::Http2,
+                                "HTTP/2 (TCP)",
+                            )
+                            .pointer();
+                            ui.selectable_value(
+                                &mut self.cloudflare_protocol_edit,
+                                CloudflareProtocol::Auto,
+                                auto,
+                            )
+                            .pointer();
+                        });
+                });
+                if self.tunnel.is_some()
+                    && self.cloudflare_protocol_edit != self.config.cloudflare_protocol
+                {
+                    ui.label(lang.text(
+                        "Tắt rồi bật lại chia sẻ từ xa để đổi giao thức.",
+                        "Turn remote sharing off and on to change the protocol.",
+                    ));
+                }
+                control_row(ui, |ui| {
                     let label = ui.label(lang.text(
                         "Số thiết bị tối đa cùng kết nối",
                         "Maximum simultaneous devices",
@@ -967,7 +1001,9 @@ impl App {
                         }
                     }
                     let previous = self.config.cloudflare_max_devices;
+                    let previous_protocol = self.config.cloudflare_protocol;
                     self.config.cloudflare_max_devices = self.cloudflare_devices_edit;
+                    self.config.cloudflare_protocol = self.cloudflare_protocol_edit;
                     if self.save() {
                         if let Some(tunnel) = &self.tunnel {
                             tunnel.set_device_limit(self.config.cloudflare_device_limit());
@@ -975,6 +1011,7 @@ impl App {
                         self.cloudflare_dialog = false;
                     } else {
                         self.config.cloudflare_max_devices = previous;
+                        self.config.cloudflare_protocol = previous_protocol;
                     }
                 }
             });
@@ -1187,6 +1224,7 @@ impl App {
         .clicked()
         {
             self.cloudflare_devices_edit = self.config.cloudflare_device_limit();
+            self.cloudflare_protocol_edit = self.config.cloudflare_protocol;
             self.cloudflare_dialog = true;
         }
     }
@@ -1865,8 +1903,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Giới hạn thiết bị và tốc độ yêu cầu cho chia sẻ qua Cloudflare.",
-                "Limit simultaneous devices and request rates for Cloudflare sharing.",
+                "Ưu tiên HTTP/2 cho Cloudflare, giữ nguyên dữ liệu khi phát theo đoạn và ghi nhật ký khi chạm giới hạn kết nối.",
+                "Prefer HTTP/2 for Cloudflare, preserve bytes during ranged playback, and log when connection limits are reached.",
             ));
         });
     }

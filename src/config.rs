@@ -23,6 +23,7 @@ pub struct Config {
     pub https: bool,
     pub cloudflare_sharing: bool,
     pub cloudflare_max_devices: u16,
+    pub cloudflare_protocol: CloudflareProtocol,
     pub tunnel_mode: TunnelMode,
     pub tunnel_hostname: String,
     pub user: String,
@@ -30,6 +31,24 @@ pub struct Config {
     pub transfer_dir: PathBuf,
     pub local_send_devices: BTreeMap<String, String>,
     pub folders: Vec<Share>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudflareProtocol {
+    Auto,
+    #[default]
+    #[serde(other)]
+    Http2,
+}
+
+impl CloudflareProtocol {
+    pub fn argument(self) -> &'static str {
+        match self {
+            Self::Http2 => "http2",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -111,6 +130,7 @@ impl Default for Config {
             https: false,
             cloudflare_sharing: false,
             cloudflare_max_devices: 10,
+            cloudflare_protocol: CloudflareProtocol::default(),
             tunnel_mode: TunnelMode::Quick,
             tunnel_hostname: String::new(),
             user: "admin".into(),
@@ -260,6 +280,9 @@ mod tests {
         let legacy: Config = serde_json::from_str(r#"{"remote_sharing":true}"#)?;
         assert!(!legacy.cloudflare_sharing);
         assert!(legacy.tunnel_mode == TunnelMode::Quick);
+        assert_eq!(legacy.cloudflare_protocol.argument(), "http2");
+        let automatic: Config = serde_json::from_str(r#"{"cloudflare_protocol":"auto"}"#)?;
+        assert_eq!(automatic.cloudflare_protocol.argument(), "auto");
         Ok(())
     }
 

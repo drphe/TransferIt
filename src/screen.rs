@@ -307,7 +307,8 @@ mod tests {
             r#"{{"port":"{port}","user":"test","password":"test"}}"#
         ))?;
         assert_eq!(config.cloudflare_device_limit(), 10);
-        let server = Server::start(&config, &runtime, Log::default(), None)?;
+        let log = Log::default();
+        let server = Server::start(&config, &runtime, log.clone(), None)?;
         let origin = server.cloudflare_origin(&runtime, 0, 1)?;
         let (_, invitation) = server.screens.start(Scope::Internet, false)?;
         let public = format!("http://{}", origin.addr);
@@ -346,6 +347,10 @@ mod tests {
                 load(&public, "192.0.2.2").await?.status(),
                 StatusCode::TOO_MANY_REQUESTS
             );
+            let entries = log.entries();
+            let mut denials = entries.iter().filter(|entry| entry.contains("(429)"));
+            assert!(denials.next().unwrap().contains("192.0.2.2"));
+            assert!(denials.next().is_none());
 
             drop(stream);
             tokio::time::timeout(Duration::from_secs(2), async {
