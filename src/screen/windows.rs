@@ -1,4 +1,5 @@
 mod audio;
+mod composed;
 
 use super::{Feed, Frame, packet};
 use anyhow::{Result, ensure};
@@ -13,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{HWND, LPARAM, POINT, RECT},
     Graphics::{
         Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         Gdi::*,
@@ -186,45 +187,69 @@ pub fn start(feed: Arc<Feed>, source: Source, sound: bool) -> Result<()> {
 
 fn capture(feed: &Feed, source: Source) -> Result<()> {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Source::Monitor(monitor) = source {
+        // The compositor supplies the desktop without touching the live mouse cursor.
+        // Older Windows builds and some graphics drivers need the GDI path.
+        if composed::capture(feed, monitor).is_ok() {
+            return Ok(());
+        }
+    }
     let mut buffers = Buffers::default();
     while !feed.stopped() {
         let frame_started = Instant::now();
-        let image = buffers.capture(source)?;
-        if feed.stopped() {
-            break;
-        }
-        let mut repaint = false;
-        if let Some((size, rgb)) = image {
-            // Avoid encoding or sending an unchanged desktop.
-            if feed
-                .video
-                .borrow()
-                .as_ref()
-                .is_none_or(|previous| previous.size != size || previous.rgb != rgb)
-            {
-                let mut jpeg = Vec::new();
-                JpegEncoder::new_with_quality(&mut jpeg, 68).encode(
-                    &rgb,
-                    size[0] as u32,
-                    size[1] as u32,
-                    ExtendedColorType::Rgb8,
-                )?;
-                repaint = true;
-                if !feed.stopped() {
-                    feed.video.send_replace(Some(Arc::new(Frame {
-                        size,
-                        rgb,
-                        jpeg: packet(1, &jpeg),
-                    })));
-                }
+        let updated = if let Some((size, rgb)) = buffers.capture(source)? {
+            publish_frame(feed, size, rgb)?
+        } else {
+            if feed.video.borrow().is_some() {
+                feed.video.send_replace(None);
             }
-        } else if feed.video.borrow().is_some() {
-            feed.video.send_replace(None);
-        }
-        let frame_period = if repaint { 83 } else { 100 };
+            false
+        };
+        let frame_period = if updated { 83 } else { 100 };
         thread::sleep(Duration::from_millis(frame_period).saturating_sub(frame_started.elapsed()));
     }
     Ok(())
+}
+
+fn publish_frame(feed: &Feed, size: [usize; 2], rgb: Vec<u8>) -> Result<bool> {
+    if feed.stopped()
+        || feed
+            .video
+            .borrow()
+            .as_ref()
+            .is_some_and(|previous| previous.size == size && previous.rgb == rgb)
+    {
+        return Ok(false);
+    }
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 68).encode(
+        &rgb,
+        size[0] as u32,
+        size[1] as u32,
+        ExtendedColorType::Rgb8,
+    )?;
+    if !feed.stopped() {
+        feed.video.send_replace(Some(Arc::new(Frame {
+            size,
+            rgb,
+            jpeg: packet(1, &jpeg),
+        })));
+    }
+    Ok(true)
+}
+
+fn stream_size(width: i32, height: i32) -> Result<(i32, i32)> {
+    ensure!(
+        (1..=8192).contains(&width) && (1..=8192).contains(&height),
+        "Unsupported capture size"
+    );
+    let scale = (1280.0 / f64::from(width))
+        .min(800.0 / f64::from(height))
+        .min(1.0);
+    Ok((
+        (f64::from(width) * scale).round().max(1.0) as i32,
+        (f64::from(height) * scale).round().max(1.0) as i32,
+    ))
 }
 
 #[derive(Default)]
@@ -262,15 +287,7 @@ impl Buffers {
             }
         };
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-        ensure!(
-            (1..=8192).contains(&width) && (1..=8192).contains(&height),
-            "Unsupported capture size"
-        );
-        let scale = (1280.0 / f64::from(width))
-            .min(800.0 / f64::from(height))
-            .min(1.0);
-        let output_width = (f64::from(width) * scale).round().max(1.0) as i32;
-        let output_height = (f64::from(height) * scale).round().max(1.0) as i32;
+        let (output_width, output_height) = stream_size(width, height)?;
         let screen = ScreenDc(unsafe { GetDC(null_mut()) });
         ensure!(
             !screen.0.is_null(),
@@ -309,7 +326,7 @@ impl Buffers {
                     rect.top,
                     width,
                     height,
-                    SRCCOPY | CAPTUREBLT,
+                    SRCCOPY,
                 )
             }
         };
@@ -328,46 +345,36 @@ impl Buffers {
 
 fn track_cursor(feed: &Feed, monitor: usize) {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut last_visible = None;
     while !feed.stopped() {
-        let position = monitor_info(monitor as HMONITOR).and_then(|info| {
-            let mut cursor = CURSORINFO {
-                cbSize: size_of::<CURSORINFO>() as u32,
-                ..Default::default()
-            };
-            if unsafe { GetCursorInfo(&mut cursor) } == 0 {
-                return None;
-            }
-            let rect = info.monitorInfo.rcMonitor;
-            let x = cursor.ptScreenPos.x - rect.left;
-            let y = cursor.ptScreenPos.y - rect.top;
-            let width = rect.right - rect.left;
-            let height = rect.bottom - rect.top;
-            if !(0..width).contains(&x) || !(0..height).contains(&y) {
-                last_visible = None;
-                return None;
-            }
-            if cursor.flags & CURSOR_SHOWING != 0 {
-                last_visible = Some(Instant::now());
-            }
-            last_visible
-                .filter(|seen| seen.elapsed() < Duration::from_millis(100))
-                .map(|_| {
-                    [
-                        (i64::from(x) * 65535 / i64::from(width)) as u16,
-                        (i64::from(y) * 65535 / i64::from(height)) as u16,
-                    ]
-                })
-        });
-        feed.cursor.send_if_modified(|previous| {
-            if *previous == position {
-                return false;
-            }
-            *previous = position;
-            true
-        });
+        let mut point = POINT::default();
+        // A failed sample or an animated/hidden OS cursor must not blank the overlay.
+        if unsafe { GetCursorPos(&mut point) } != 0 {
+            let position = monitor_info(monitor as HMONITOR)
+                .and_then(|info| cursor_on_display(point, info.monitorInfo.rcMonitor));
+            feed.cursor.send_if_modified(|previous| {
+                if *previous == position {
+                    return false;
+                }
+                *previous = position;
+                true
+            });
+        }
         thread::sleep(Duration::from_millis(33));
     }
+}
+
+fn cursor_on_display(point: POINT, rect: RECT) -> Option<[u16; 2]> {
+    let x = point.x - rect.left;
+    let y = point.y - rect.top;
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if !(0..width).contains(&x) || !(0..height).contains(&y) {
+        return None;
+    }
+    Some([
+        (i64::from(x) * 65535 / i64::from(width)) as u16,
+        (i64::from(y) * 65535 / i64::from(height)) as u16,
+    ])
 }
 
 struct ScreenDc(HDC);

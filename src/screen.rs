@@ -197,7 +197,7 @@ impl Shares {
             "" => {
                 let page = include_str!("screen/view.html")
                     .replace("%AUDIO%", if feed.sound { "yes" } else { "no" });
-                ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")], page).into_response()
+                ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'; img-src blob:; media-src 'self' blob:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")], page).into_response()
             }
             "stream" => stream_response(&feed),
             _ => StatusCode::NOT_FOUND.into_response(),

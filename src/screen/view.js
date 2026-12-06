@@ -12,6 +12,7 @@ const viewOptions = document.querySelector('#view-options');
 const fullControls = document.querySelector('#full-controls');
 const fullSettings = document.querySelector('#full-settings');
 const fullOptions = document.querySelector('#full-options');
+const nativeVideo = document.querySelector('#native-video');
 const AudioPlayer = window.AudioContext || window.webkitAudioContext;
 const connection = new AbortController();
 let audio;
@@ -21,8 +22,13 @@ let nextFrame;
 let decoding = false;
 let generation = 0;
 let position;
-let rotation = 0;
+let manualRotation;
 let nativeFullscreen = false;
+let videoFullscreen = false;
+let videoCanvas;
+let videoStream;
+let videoAudio;
+let requestedOrientation;
 let attempt;
 
 const lost = qrSession(document.querySelector('#disconnect'), () => {
@@ -31,10 +37,26 @@ const lost = qrSession(document.querySelector('#disconnect'), () => {
   status.hidden = true;
   actions.hidden = true;
   fullControls.hidden = true;
+  stopNativeVideo();
   audio?.close().catch(() => {});
 });
 
+function aspectOrientation(width, height) {
+  if (width > height * 1.05) return 'landscape';
+  if (height > width * 1.05) return 'portrait';
+  return undefined;
+}
+
+function displayRotation() {
+  if (manualRotation !== undefined) return manualRotation;
+  if (picture.hidden || !document.body.classList.contains('immersive')) return 0;
+  const frame = aspectOrientation(picture.width, picture.height);
+  const viewport = aspectOrientation(stage.clientWidth, stage.clientHeight);
+  return frame && viewport && frame !== viewport ? 90 : 0;
+}
+
 function layout() {
+  const rotation = displayRotation();
   const sideways = rotation % 180 !== 0;
   let width = sideways ? stage.clientHeight : stage.clientWidth;
   let height = sideways ? stage.clientWidth : stage.clientHeight;
@@ -70,21 +92,62 @@ function setImmersive(enabled) {
   layout();
 }
 
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement;
+}
+
+function fullscreenRequest() {
+  const root = document.documentElement;
+  if (document.fullscreenEnabled && root.requestFullscreen) return () => root.requestFullscreen();
+  if (document.webkitFullscreenEnabled && root.webkitRequestFullscreen) return () => root.webkitRequestFullscreen();
+  return undefined;
+}
+
+function lockToImage() {
+  if (picture.hidden || !fullscreenElement() || !screen.orientation?.lock || !matchMedia('(pointer: coarse)').matches) return;
+  const sideways = (manualRotation ?? 0) % 180 !== 0;
+  const target = sideways ? aspectOrientation(picture.height, picture.width) : aspectOrientation(picture.width, picture.height);
+  if (!target || target === requestedOrientation) return;
+  requestedOrientation = target;
+  try { screen.orientation.lock(target).catch(() => {}); }
+  catch { /* Layout rotates the image if the device orientation stays locked. */ }
+}
+
+function releaseOrientation() {
+  if (!requestedOrientation) return;
+  requestedOrientation = undefined;
+  try { screen.orientation.unlock?.(); }
+  catch { /* Some fullscreen implementations manage orientation automatically. */ }
+}
+
 full.addEventListener('click', async () => {
   setImmersive(true);
-  if (document.fullscreenEnabled) {
+  const request = fullscreenRequest();
+  if (request) {
     try {
-      await document.documentElement.requestFullscreen();
-      nativeFullscreen = true;
+      await request();
+      if (fullscreenElement()) {
+        nativeFullscreen = true;
+        lockToImage();
+        return;
+      }
     } catch { /* The in-page viewer still fills the available viewport. */ }
   }
+  enterNativeVideo();
 });
 
 async function exitFullscreen() {
-  if (document.fullscreenElement) {
-    try { await document.exitFullscreen(); }
+  if (nativeVideo.webkitDisplayingFullscreen) nativeVideo.webkitExitFullscreen?.();
+  nativeVideo.muted = true;
+  videoFullscreen = false;
+  if (fullscreenElement()) {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.webkitExitFullscreen();
+    }
     catch { return; }
   }
+  releaseOrientation();
   setImmersive(false);
 }
 
@@ -99,22 +162,27 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     showFullOptions(false);
     fullSettings.focus({preventScroll: true});
-  } else if (!document.fullscreenElement) {
+  } else if (!fullscreenElement()) {
     void exitFullscreen();
   }
 });
 
-document.addEventListener('fullscreenchange', () => {
-  if (document.fullscreenElement) {
+function syncFullscreen() {
+  if (fullscreenElement()) {
     nativeFullscreen = true;
     setImmersive(true);
+    lockToImage();
   } else if (nativeFullscreen) {
     nativeFullscreen = false;
+    releaseOrientation();
     setImmersive(false);
   }
-});
+  layout();
+}
+document.addEventListener('fullscreenchange', syncFullscreen);
+document.addEventListener('webkitfullscreenchange', syncFullscreen);
 document.querySelector('#rotate').addEventListener('click', () => {
-  rotation = (rotation + 90) % 360;
+  manualRotation = ((manualRotation ?? 0) + 90) % 360;
   layout();
 });
 fit.addEventListener('change', layout);
@@ -122,12 +190,94 @@ window.addEventListener('resize', layout);
 if (window.ResizeObserver) new ResizeObserver(layout).observe(stage);
 layout();
 
+function prepareNativeVideo() {
+  if (videoStream || fullscreenRequest() || typeof nativeVideo.webkitEnterFullscreen !== 'function') return;
+  if (typeof picture.captureStream !== 'function') return;
+  try {
+    videoCanvas = document.createElement('canvas');
+    paintNativeVideo();
+    videoStream = videoCanvas.captureStream(20);
+    nativeVideo.srcObject = videoStream;
+    nativeVideo.hidden = false;
+    attachNativeAudio();
+    paintNativeVideo();
+    nativeVideo.play().catch(() => {});
+  } catch { stopNativeVideo(); }
+}
+
+function paintNativeVideo() {
+  if (!videoCanvas) return;
+  // The native video player uses the video's own aspect ratio rather than the page layout.
+  const turn = manualRotation ?? 0;
+  const sideways = turn % 180 !== 0;
+  const width = sideways ? picture.height : picture.width;
+  const height = sideways ? picture.width : picture.height;
+  if (videoCanvas.width !== width) videoCanvas.width = width;
+  if (videoCanvas.height !== height) videoCanvas.height = height;
+  const ctx = videoCanvas.getContext('2d', {alpha: false});
+  ctx.save();
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate(turn * Math.PI / 180);
+  ctx.translate(-picture.width / 2, -picture.height / 2);
+  ctx.drawImage(picture, 0, 0);
+  if (position) {
+    const x = picture.width * position[0] / 65535;
+    const y = picture.height * position[1] / 65535;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 12, y + 12);
+    ctx.lineTo(x + 2, y + 16);
+    ctx.closePath();
+    ctx.fillStyle = 'white';
+    ctx.fill();
+    ctx.strokeStyle = '#172225';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function enterNativeVideo() {
+  if (!videoStream || picture.hidden) return;
+  try {
+    paintNativeVideo();
+    nativeVideo.muted = !videoAudio || muted;
+    nativeVideo.webkitEnterFullscreen();
+    videoFullscreen = true;
+  } catch { nativeVideo.muted = true; }
+}
+
+function attachNativeAudio() {
+  if (!audio || !videoStream || videoAudio) return;
+  try {
+    videoAudio = audio.createMediaStreamDestination();
+    for (const track of videoAudio.stream.getAudioTracks()) videoStream.addTrack(track);
+  } catch { videoAudio = undefined; }
+}
+
+function stopNativeVideo() {
+  if (nativeVideo.webkitDisplayingFullscreen) nativeVideo.webkitExitFullscreen?.();
+  videoStream?.getTracks().forEach(track => track.stop());
+  nativeVideo.srcObject = null;
+  nativeVideo.hidden = true;
+  videoStream = undefined;
+  videoCanvas = undefined;
+  videoAudio = undefined;
+  videoFullscreen = false;
+}
+
+nativeVideo.addEventListener('webkitendfullscreen', () => {
+  videoFullscreen = false;
+  nativeVideo.muted = true;
+  setImmersive(false);
+});
+
 sound.hidden = document.body.dataset.audio !== 'yes' || !AudioPlayer;
 sound.addEventListener('click', async () => {
   if (muted) {
     try {
       audio ||= new AudioPlayer();
       await audio.resume();
+      attachNativeAudio();
       nextSound = 0;
     } catch {
       return;
@@ -175,15 +325,18 @@ async function showFrame() {
         await frame.decode();
       }
       if (frameGeneration !== generation || connection.signal.aborted) continue;
+      const changed = picture.hidden || picture.width !== frame.width || picture.height !== frame.height;
       if (picture.width !== frame.width || picture.height !== frame.height) {
         picture.width = frame.width;
         picture.height = frame.height;
-        layout();
       }
       context.drawImage(frame, 0, 0);
       picture.hidden = false;
       status.hidden = true;
       showPointer();
+      if (changed) { layout(); lockToImage(); }
+      if (videoFullscreen) paintNativeVideo();
+      else prepareNativeVideo();
     } catch { /* Keep the last complete image when a frame cannot be decoded. */ }
     finally {
       if (url) URL.revokeObjectURL(url);
@@ -210,7 +363,7 @@ function playSound(bytes) {
   }
   const player = audio.createBufferSource();
   player.buffer = buffer;
-  player.connect(audio.destination);
+  player.connect(videoFullscreen && videoAudio ? videoAudio : audio.destination);
   if (nextSound < time) nextSound = time + 0.055;
   player.start(nextSound);
   nextSound += buffer.duration;
@@ -230,10 +383,12 @@ function receive(kind, payload) {
     const data = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     position = payload.length === 4 ? [data.getUint16(0), data.getUint16(2)] : undefined;
     showPointer();
+    if (videoFullscreen) paintNativeVideo();
   }
 }
 
 function disconnected(reason = 'Mất kết nối với máy tính.') {
+  if (videoFullscreen) void exitFullscreen();
   clearPicture();
   status.hidden = true;
   lost.start(reason);
@@ -309,6 +464,7 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('pagehide', () => {
   connection.abort();
+  stopNativeVideo();
   audio?.close().catch(() => {});
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

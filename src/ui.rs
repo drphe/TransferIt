@@ -1831,8 +1831,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Ẩn thanh công cụ khi xem toàn màn hình. Mở nút bánh răng để đổi cách hiển thị, chỉnh âm thanh hoặc thoát.",
-                "Hide the toolbar in fullscreen. Use the settings button for scaling, audio, or exiting fullscreen.",
+                "Chụp màn hình bằng Windows Graphics Capture khi có hỗ trợ, và tự xoay hình khi xem toàn màn hình.",
+                "Use Windows Graphics Capture when available and adapt fullscreen orientation to the shared display.",
             ));
         });
     }

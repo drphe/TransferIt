@@ -19,6 +19,7 @@
     #surface { position: absolute; top: 50%; left: 50%; overflow: hidden; pointer-events: none }
     #picture { width: 100%; height: 100%; display: block }
     #pointer { position: absolute; width: 16px; height: 21px; overflow: visible }
+    #native-video { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: .01; pointer-events: none }
     #status, #disconnect { position: relative; margin: 12px; padding: 10px 14px; border-radius: 6px; background: #172527; text-align: center }
     #disconnect { position: absolute; z-index: 2; background: #482127; color: #fff2f1 }
     .immersive header { display: none }
@@ -62,6 +63,7 @@
     <p id="status" role="status">Đang kết nối…</p>
     <aside id="disconnect" role="status" hidden></aside>
   </main>
+  <video id="native-video" muted playsinline autoplay aria-hidden="true" hidden></video>
   <div id="full-controls" hidden>
     <button id="full-settings" type="button" aria-label="Cài đặt toàn màn hình" title="Cài đặt toàn màn hình" aria-controls="full-options" aria-expanded="false">
       <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
