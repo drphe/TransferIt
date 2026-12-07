@@ -48,7 +48,13 @@ fn run() -> Result<()> {
     ensure!(args.next().is_none(), "Chỉ cần một đường dẫn cấu hình");
     let config = serde_json::from_slice(&fs::read(path)?)?;
     let runtime = Runtime::new()?;
-    let server = server::Server::start(&config, &runtime, server::Log::default(), None)?;
+    let server = server::Server::start(
+        &config,
+        &runtime,
+        server::Log::default(),
+        None,
+        library::index::Catalog::local(),
+    )?;
     server.finished.recv()?
 }
 

@@ -31,10 +31,59 @@
     const results = document.querySelector("#library-results");
     const status = document.querySelector("#search-status");
     const views = document.querySelector(".views");
+    const folderPanel = document.querySelector("#folder-panel");
+    const filePanel = document.querySelector("#file-panel");
+    const overview = document.querySelector("#folder-overview");
+    const closeSelection = document.querySelector("#clear-selection");
+    const download = document.querySelector("#selected-download");
+    const open = document.querySelector("#selected-open");
+    const wide = window.matchMedia("(min-width: 900px)");
+    const fields = Object.fromEntries(["name", "kind", "size", "created", "modified"]
+        .map(field => [field, document.querySelector(`#selected-${field}`)]));
     let timer;
     let request;
+    let selected;
 
-    async function search() {
+    function clearSelection(returnFocus = false) {
+        if (!selected) return;
+        selected.removeAttribute("aria-current");
+        filePanel.hidden = true;
+        folderPanel.hidden = false;
+        if (returnFocus) selected.focus();
+        selected = undefined;
+    }
+
+    results.addEventListener("click", event => {
+        const file = event.target.closest("a[data-file]");
+        if (!file || !wide.matches || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (selected === file) {
+            clearSelection();
+            return;
+        }
+        clearSelection();
+        selected = file;
+        file.setAttribute("aria-current", "true");
+        fields.name.textContent = file.dataset.file;
+        for (const field of ["kind", "size", "created", "modified"]) fields[field].textContent = file.dataset[field];
+        const url = new URL(file.href);
+        url.searchParams.set("download", "1");
+        download.href = url.href;
+        open.href = file.href;
+        open.hidden = file.dataset.kind !== "PDF";
+        folderPanel.hidden = true;
+        filePanel.hidden = false;
+    });
+    closeSelection.addEventListener("click", () => clearSelection(true));
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && selected) {
+            event.preventDefault();
+            clearSelection(true);
+        }
+    });
+    wide.addEventListener("change", () => { if (!wide.matches) clearSelection(); });
+
+    async function search(quiet = false) {
         const active = new AbortController();
         request = active;
         const url = new URL(form.action);
@@ -42,7 +91,7 @@
         const view = form.elements.namedItem("view");
         if (view) url.searchParams.set("view", view.value);
         if (query) url.searchParams.set("q", query);
-        status.textContent = query ? "Đang tìm…" : "Đang tải thư mục…";
+        if (!quiet) status.textContent = query ? "Đang tìm…" : "Đang tải thư mục…";
         try {
             const response = await fetch(url, { signal: active.signal });
             if (!response.ok) throw new Error("Unable to search");
@@ -50,12 +99,16 @@
             const next = page.querySelector("#library-results");
             const nextStatus = page.querySelector("#search-status");
             const nextViews = page.querySelector(".views");
-            if (!next || !nextStatus || !nextViews) throw new Error("Missing results");
+            const nextOverview = page.querySelector("#folder-overview");
+            if (!next || !nextStatus || !nextViews || !nextOverview) throw new Error("Missing results");
             if (active.signal.aborted) return;
+            clearSelection();
             results.replaceChildren(...next.childNodes);
             views.replaceChildren(...nextViews.childNodes);
+            overview.replaceChildren(...nextOverview.childNodes);
             status.textContent = nextStatus.textContent;
             history.replaceState(null, "", url);
+            if (nextStatus.hasAttribute("data-index-pending")) timer = setTimeout(() => search(true), 1500);
         } catch (error) {
             if (!active.signal.aborted) status.textContent = "Không tải được kết quả. Hãy thử lại.";
         }
@@ -75,4 +128,5 @@
         if (!event.isComposing) schedule(180);
     });
     input.addEventListener("compositionend", () => schedule(180));
+    if (status.hasAttribute("data-index-pending")) timer = setTimeout(() => search(true), 1500);
 })();

@@ -7,6 +7,7 @@ use traffic::Traffic;
 pub use traffic::TrafficTotals;
 
 use crate::config::{Config, Language, Share, ShareKind};
+use crate::library::index::{Catalog, Index};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
@@ -85,6 +86,7 @@ struct Mounted {
     dav: DavHandler,
     readonly: bool,
     kind: ShareKind,
+    index: Option<Arc<Index>>,
 }
 
 struct Service {
@@ -112,6 +114,7 @@ fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
 struct SharedFolders {
     mounts: Mutex<BTreeMap<String, Mounted>>,
     root: tempfile::TempDir,
+    indexes: Catalog,
 }
 
 impl SharedFolders {
@@ -171,6 +174,8 @@ impl SharedFolders {
                 dav: builder.build_handler(),
                 readonly: folder.readonly,
                 kind: folder.kind,
+                index: (folder.kind == ShareKind::Document)
+                    .then(|| self.indexes.ensure(&folder.path)),
             },
         );
         Ok(name)
@@ -495,8 +500,9 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
         let options = crate::library::Options::parse(request.uri().query().unwrap_or_default());
         let base = share.base.clone();
         let name = name.to_owned();
+        let index = share.index.clone();
         return tokio::task::spawn_blocking(move || {
-            crate::library::render(&source, &base, &name, &options)
+            crate::library::render(&source, &base, &name, &options, index.as_deref())
         })
         .await
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -538,12 +544,18 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
         }
         return share.dav.handle(request).await.into_response();
     }
+    let force_download = document
+        && request.uri().query().is_some_and(|raw| {
+            form_urlencoded::parse(raw.as_bytes())
+                .any(|(key, value)| key == "download" && value == "1")
+        });
     let attachment = document
         && source.is_file()
-        && !source
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        && (force_download
+            || !source
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")));
     let mut response = share.dav.handle(request).await.into_response();
     if document && response.status().is_success() {
         response
@@ -654,6 +666,7 @@ impl Server {
         runtime: &Runtime,
         log: Log,
         received: Option<mpsc::Sender<PathBuf>>,
+        indexes: Catalog,
     ) -> Result<Self> {
         let lang = config.language;
         log.set_language(lang);
@@ -683,6 +696,7 @@ impl Server {
         let shares = Arc::new(SharedFolders {
             root: tempfile::tempdir()?,
             mounts: Mutex::default(),
+            indexes,
         });
         let share_slots = config
             .folders
@@ -961,7 +975,7 @@ mod tests {
             ..Config::default()
         };
         let log = Log::default();
-        let mut server = Server::start(&config, &runtime, log.clone(), None)?;
+        let mut server = Server::start(&config, &runtime, log.clone(), None, Default::default())?;
         let addr = server.addr;
         let request = move |path: &str| -> Result<String> {
             let mut stream = std::net::TcpStream::connect(addr)?;
@@ -1051,7 +1065,7 @@ mod tests {
             }],
             ..Config::default()
         };
-        let server = Server::start(&config, &runtime, Log::default(), None)?;
+        let server = Server::start(&config, &runtime, Log::default(), None, Default::default())?;
         let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         assert!(origin.addr.ip().is_loopback());
         runtime.block_on(async {

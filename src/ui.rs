@@ -6,6 +6,7 @@ mod style;
 use crate::{
     cloudflare::{self, Connection as TunnelConnection, Event as TunnelEvent, Tunnel},
     config::{CloudflareProtocol, Config, Language, Share, ShareKind, Theme, TunnelMode},
+    library::index::{Catalog, Progress as IndexProgress},
     server::{self, Log, Server, TrafficTotals},
     transfer::{
         Kind,
@@ -313,6 +314,7 @@ struct App {
     transfer_kind: Kind,
     new_share_kind: ShareKind,
     editing_share: Option<usize>,
+    document_indexes: Catalog,
     #[cfg(windows)]
     screen_share: screen_share::Panel,
     note_draft: String,
@@ -349,6 +351,8 @@ impl App {
         let cloudflare_devices_edit = config.cloudflare_device_limit();
         let cloudflare_protocol_edit = config.cloudflare_protocol;
         let cloudflare_ipv4_only_edit = config.cloudflare_ipv4_only;
+        let document_indexes = Catalog::local();
+        document_indexes.sync(&config.folders);
         #[cfg(windows)]
         let (received_sender, received_files) = mpsc::channel();
         Self {
@@ -390,6 +394,7 @@ impl App {
             transfer_kind: Kind::File,
             new_share_kind: ShareKind::Media,
             editing_share: None,
+            document_indexes,
             #[cfg(windows)]
             screen_share: screen_share::Panel::default(),
             note_draft: String::new(),
@@ -447,7 +452,13 @@ impl App {
         let received = Some(self.received_sender.clone());
         #[cfg(not(windows))]
         let received = None;
-        match Server::start(&self.config, &self.runtime, self.log.clone(), received) {
+        match Server::start(
+            &self.config,
+            &self.runtime,
+            self.log.clone(),
+            received,
+            self.document_indexes.clone(),
+        ) {
             Ok(server) => {
                 let skipped = self
                     .config
@@ -1923,8 +1934,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Giữ Ctrl và bấm × trên cửa sổ chính để thoát hẳn TranferIt.",
-                "Hold Ctrl and click × on the main window to quit TranferIt.",
+                "Thư viện Document lập chỉ mục nền, tìm kiếm trong thư mục đang mở và hiển thị thông tin tệp cùng nút tải xuống.",
+                "Document libraries build an index in the background, search the open folder, and show file details with a download button.",
             ));
         });
     }
@@ -1969,6 +1980,7 @@ impl App {
                         .color(palette.muted),
                 );
             }
+            let mut indexes_changed = false;
             let mut remove = None;
             let mut toggle = None;
             let folder_count = self.config.folders.len();
@@ -2012,21 +2024,73 @@ impl App {
                 } else {
                     format!("/{}  ·  {status}", share.name)
                 };
+                let document_index = (share.kind == ShareKind::Document)
+                    .then(|| self.document_indexes.get(&share.path))
+                    .flatten();
+                let (progress, indexed) = document_index
+                    .as_ref()
+                    .map_or_else(|| (IndexProgress::Idle, false), |index| index.progress());
+                let (index_icon, index_label) = match progress {
+                    IndexProgress::Working { paused: false, .. } => (
+                        Icon::Pause,
+                        lang.text("Tạm dừng lập chỉ mục", "Pause indexing"),
+                    ),
+                    IndexProgress::Working { paused: true, .. } => (
+                        Icon::Play,
+                        lang.text("Tiếp tục lập chỉ mục", "Resume indexing"),
+                    ),
+                    _ if indexed => (Icon::Refresh, lang.text("Cập nhật index", "Update index")),
+                    _ => (Icon::Logs, lang.text("Tạo index", "Create index")),
+                };
+                let (share_icon, share_label) = if share.paused {
+                    (Icon::Play, lang.text("Chia sẻ lại", "Resume sharing"))
+                } else {
+                    (Icon::Stop, lang.text("Ngừng chia sẻ", "Pause sharing"))
+                };
+                let edit_label = if expanded {
+                    lang.text("Đóng", "Close")
+                } else {
+                    lang.text("Chỉnh sửa", "Edit")
+                };
+                let remove_label = lang.text("Bỏ chia sẻ", "Remove share");
+                let can_index = present && document_index.is_some();
                 ui.push_id(index, |ui| {
-                    let action_width = if editable {
-                        350.0
-                    } else if can_toggle {
-                        235.0
+                    let labels = [
+                        Some(remove_label),
+                        can_toggle.then_some(share_label),
+                        editable.then_some(edit_label),
+                        can_index.then_some(index_label),
+                    ];
+                    let count = labels.iter().flatten().count();
+                    let full_width: f32 = labels
+                        .iter()
+                        .flatten()
+                        .map(|label| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    (*label).into(),
+                                    egui::FontId::new(13.0, egui::FontFamily::Name("Title".into())),
+                                    palette.text,
+                                )
+                                .size()
+                                .x
+                                + 61.0
+                        })
+                        .sum();
+                    let compact = ui.available_width() - full_width < 150.0;
+                    let action_width = if compact {
+                        59.0 * count as f32
                     } else {
-                        122.0
+                        full_width
                     };
-                    let summary_width = (ui.available_width() - action_width).max(130.0);
+                    let summary_width = (ui.available_width() - action_width - 52.0).max(100.0);
                     ui.horizontal(|ui| {
                         Icon::Folder.badge(ui, 34.0, palette.tint, palette.accent);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(summary_width - 44.0, 42.0),
+                            Vec2::new(summary_width, 42.0),
                             Layout::top_down(Align::Min),
                             |ui| {
+                                ui.set_max_width(summary_width);
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.add(egui::Label::new(title(folder.as_str(), 15.0)).truncate())
                                     .on_hover_text(&path);
@@ -2043,53 +2107,60 @@ impl App {
                             },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    self.after_stop.is_none(),
-                                    egui::Button::new(
-                                        RichText::new(lang.text("Bỏ chia sẻ", "Remove share"))
-                                            .color(palette.error),
-                                    )
-                                    .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
-                                )
-                                .pointer()
-                                .clicked()
-                            {
-                                remove = Some(index);
-                            }
-                            if can_toggle
-                                && ui
-                                    .add_enabled_ui(self.after_stop.is_none(), |ui| {
-                                        let (icon, label) = if share.paused {
-                                            (Icon::Play, lang.text("Chia sẻ lại", "Resume sharing"))
-                                        } else {
-                                            (
-                                                Icon::Stop,
-                                                lang.text("Ngừng chia sẻ", "Pause sharing"),
-                                            )
-                                        };
-                                        button(ui, icon, label, ButtonStyle::Secondary)
-                                    })
-                                    .inner
-                                    .clicked()
-                            {
-                                toggle = Some(index);
-                            }
-                            if editable
-                                && button(
+                            ui.add_enabled_ui(self.after_stop.is_none(), |ui| {
+                                if share_action(
                                     ui,
-                                    Icon::Settings,
-                                    if expanded {
-                                        lang.text("Đóng", "Close")
-                                    } else {
-                                        lang.text("Chỉnh sửa", "Edit")
-                                    },
-                                    ButtonStyle::Choice { selected: expanded },
+                                    Icon::Trash,
+                                    remove_label,
+                                    compact,
+                                    ButtonStyle::Secondary,
                                 )
                                 .clicked()
-                            {
-                                self.editing_share = if expanded { None } else { Some(index) };
-                            }
+                                {
+                                    remove = Some(index);
+                                }
+                                if can_toggle
+                                    && share_action(
+                                        ui,
+                                        share_icon,
+                                        share_label,
+                                        compact,
+                                        ButtonStyle::Secondary,
+                                    )
+                                    .clicked()
+                                {
+                                    toggle = Some(index);
+                                }
+                                if editable
+                                    && share_action(
+                                        ui,
+                                        Icon::Settings,
+                                        edit_label,
+                                        compact,
+                                        ButtonStyle::Choice { selected: expanded },
+                                    )
+                                    .clicked()
+                                {
+                                    self.editing_share = if expanded { None } else { Some(index) };
+                                }
+                                if let Some(index) = document_index.as_ref().filter(|_| can_index)
+                                    && share_action(
+                                        ui,
+                                        index_icon,
+                                        index_label,
+                                        compact,
+                                        ButtonStyle::Secondary,
+                                    )
+                                    .clicked()
+                                {
+                                    match progress {
+                                        IndexProgress::Working { paused, .. } => {
+                                            index.set_paused(!paused)
+                                        }
+                                        _ => index.refresh(),
+                                    }
+                                }
+                            });
                         });
                     });
                     ui.indent("path", |ui| {
@@ -2099,12 +2170,27 @@ impl App {
                         )
                         .on_hover_text(path);
                     });
+                    if document_index.is_some() && present {
+                        ui.indent("index-progress", |ui| {
+                            ui.label(
+                                RichText::new(index_description(&progress, lang))
+                                    .size(12.0)
+                                    .color(palette.muted),
+                            );
+                        });
+                    }
+                    if matches!(progress, IndexProgress::Working { paused: false, .. }) {
+                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                    }
                     if expanded {
                         ui.indent("share-options", |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(lang.text("Tên URL", "URL name"));
                                 self.dirty |= ui.add(input_line(&mut share.name, 115.0)).changed();
-                                self.dirty |= share_kind(ui, "kind", &mut share.kind);
+                                if share_kind(ui, "kind", &mut share.kind) {
+                                    indexes_changed = true;
+                                    self.dirty = true;
+                                }
                                 self.dirty |= aligned_checkbox(
                                     ui,
                                     &mut share.readonly,
@@ -2125,6 +2211,7 @@ impl App {
                                         .pick_folder()
                                     {
                                         share.path = path;
+                                        indexes_changed = true;
                                         self.dirty = true;
                                     }
                                 }
@@ -2135,6 +2222,9 @@ impl App {
                 if index + 1 < folder_count {
                     ui.separator();
                 }
+            }
+            if indexes_changed {
+                self.document_indexes.sync(&self.config.folders);
             }
             if let Some(index) = remove {
                 self.confirm_remove_share(index);
@@ -2184,6 +2274,7 @@ impl App {
             }
         }
         self.config.folders.push(share);
+        self.document_indexes.sync(&self.config.folders);
         self.dirty = true;
         if self.server.is_some() {
             self.save();
@@ -2243,6 +2334,7 @@ impl App {
             }
         }
         self.config.folders.remove(index);
+        self.document_indexes.sync(&self.config.folders);
         self.editing_share = self
             .editing_share
             .and_then(|editing| match editing.cmp(&index) {
@@ -2563,6 +2655,61 @@ impl eframe::App for App {
             });
         self.local_devices_dialog(ctx);
     }
+}
+
+fn share_action(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    compact: bool,
+    style: ButtonStyle,
+) -> egui::Response {
+    if !compact {
+        return button(ui, icon, label, style);
+    }
+    let response = button(ui, icon, "", style);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_text(label)
+}
+
+fn index_description(progress: &IndexProgress, lang: Language) -> String {
+    let (label, count) = match progress {
+        IndexProgress::Idle => return lang.text("Chưa có chỉ mục", "No index").to_owned(),
+        IndexProgress::Failed(error) => {
+            return format!(
+                "{} · {error}",
+                lang.text("Lỗi lập chỉ mục", "Indexing failed")
+            );
+        }
+        IndexProgress::Working { count, paused } => (
+            if *paused {
+                lang.text("Tạm dừng lập chỉ mục", "Indexing paused")
+            } else {
+                lang.text("Đang lập chỉ mục", "Indexing")
+            },
+            count,
+        ),
+        IndexProgress::Ready {
+            count,
+            cache_failed,
+        } => (
+            if *cache_failed {
+                lang.text("Chỉ mục sẵn sàng trong bộ nhớ", "Index ready in memory")
+            } else {
+                lang.text("Chỉ mục sẵn sàng", "Index ready")
+            },
+            count,
+        ),
+    };
+    format!(
+        "{label} · {} {} · {} {}",
+        count.files,
+        lang.text("tệp", "files"),
+        count.folders,
+        lang.text("thư mục", "folders")
+    )
 }
 
 fn qr_texture(

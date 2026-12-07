@@ -47,7 +47,9 @@ Khi trang xem màn hình hoặc truyền tệp qua QR mất kết nối, trang �
 - **Media** giữ cách truy cập WebDAV thông thường, ví dụ để ứng dụng nhạc hoặc video mở dữ liệu. Thư mục đã lưu từ phiên bản trước mặc định thuộc kiểu này.
 - **Document** mở thư viện trong trình duyệt, với chế độ **Lưới** kiểu kệ sách hoặc **Bảng**, đường dẫn điều hướng và thư mục con. Thư viện ẩn các mục có tên bắt đầu bằng dấu chấm hoặc được Windows đánh dấu Hidden. PDF có thể mở trong trình xem của trình duyệt. Các định dạng như DOCX tải về để mở bằng ứng dụng phù hợp. Ứng dụng khách WebDAV vẫn có thể dùng cùng đường dẫn và tuân theo quyền **Chỉ đọc** của thư mục.
 
-Các biểu tượng **Sáng**, **Tối** và **Hệ thống** ở góc phải của thư viện lưu lựa chọn trên trình duyệt. Dùng **Tìm trong thư viện** để tìm theo tên trên toàn bộ thư mục chia sẻ, gồm cả thư mục con. Kết quả cập nhật khi gõ và hỗ trợ nhập tiếng Việt có dấu hoặc không dấu. Xóa từ khóa để quay về danh sách thư mục hiện tại.
+TranferIt tự lập chỉ mục nền khi thêm thư mục Document lần đầu. Tab **Thư mục chia sẻ** hiển thị tiến độ và cho phép tạm dừng, tiếp tục hoặc cập nhật chỉ mục. Chỉ mục được lưu trong thư mục dữ liệu của ứng dụng và giữ thông tin tên, kích thước, ngày tạo và ngày sửa. Sau khi thay đổi tệp, bấm **Cập nhật index** để tìm theo danh sách mới. Trong lúc cập nhật, tìm kiếm dùng bản chỉ mục đã hoàn thành gần nhất.
+
+Dùng **Tìm trong thư mục này** để tìm theo tên tệp và thư mục con ở vị trí đang mở. Kết quả cập nhật khi gõ và hỗ trợ tiếng Việt có dấu hoặc không dấu. Trên màn hình lớn, panel bên phải hiển thị ô tìm kiếm, số tệp và thư mục ngay bên trong cùng ngày tạo và ngày sửa. Chọn một tệp để xem chi tiết và tải xuống, hoặc mở PDF trong trình duyệt. Các biểu tượng **Sáng**, **Tối** và **Hệ thống** ở góc phải lưu lựa chọn trên trình duyệt.
 
 ### Khởi động lại máy chủ
 

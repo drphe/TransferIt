@@ -308,7 +308,7 @@ mod tests {
         ))?;
         assert_eq!(config.cloudflare_device_limit(), 10);
         let log = Log::default();
-        let server = Server::start(&config, &runtime, log.clone(), None)?;
+        let server = Server::start(&config, &runtime, log.clone(), None, Default::default())?;
         let origin = server.cloudflare_origin(&runtime, 0, 1)?;
         let (_, invitation) = server.screens.start(Scope::Internet, false)?;
         let public = format!("http://{}", origin.addr);
@@ -379,7 +379,7 @@ mod tests {
             ..Default::default()
         };
         let log = Log::default();
-        let server = Server::start(&config, &runtime, log.clone(), None)?;
+        let server = Server::start(&config, &runtime, log.clone(), None, Default::default())?;
         let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         let (feed, invitation) = server.screens.start(Scope::Internet, true)?;
         assert!(
