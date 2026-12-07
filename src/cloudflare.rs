@@ -28,6 +28,10 @@ const ORIGIN_PORT: u16 = 53318;
 pub const ORIGIN_URL: &str = "http://127.0.0.1:53318";
 pub const DASHBOARD: &str = "https://one.dash.cloudflare.com/";
 
+pub fn edge_addresses_unavailable(message: &str) -> bool {
+    message.contains("there are no free edge addresses left to resolve to")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
     pub url: String,
@@ -50,7 +54,12 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    pub fn launch(server: &Server, runtime: &Runtime, config: &Config) -> Result<Self> {
+    pub fn launch(
+        server: &Server,
+        runtime: &Runtime,
+        config: &Config,
+        recover_edge: bool,
+    ) -> Result<Self> {
         let lang = config.language;
         let (port, public_url, token) = match config.tunnel_mode {
             TunnelMode::Quick => (0, None, None),
@@ -93,9 +102,17 @@ impl Tunnel {
                 "--loglevel",
                 "info",
                 "--protocol",
-                config.cloudflare_protocol.argument(),
+                if recover_edge {
+                    "http2"
+                } else {
+                    config.cloudflare_protocol.argument()
+                },
                 "--edge-ip-version",
-                config.cloudflare_edge_ip_version(),
+                if recover_edge {
+                    "auto"
+                } else {
+                    config.cloudflare_edge_ip_version()
+                },
                 "--metrics",
                 "127.0.0.1:0",
             ])
@@ -105,6 +122,7 @@ impl Tunnel {
             .env_remove("TUNNEL_TOKEN")
             .env_remove("TUNNEL_TOKEN_FILE")
             .env_remove("TUNNEL_URL")
+            .env_remove("TUNNEL_EDGE")
             .env_remove("TUNNEL_EDGE_BIND_ADDRESS");
         if let Some(token) = &token {
             command.arg("run").env("TUNNEL_TOKEN", token);

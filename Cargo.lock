@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "tranferit"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "arboard",

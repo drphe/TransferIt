@@ -85,6 +85,8 @@ Connector mặc định dùng IPv4 và chế độ **Tự động (QUIC/HTTP/2)*
 
 Bản Windows có connector nhúng kiểm tra SHA-256 và dùng lại tệp `%LOCALAPPDATA%\Tranferit\cloudflare\cloudflared.exe` khi bật chia sẻ từ xa. Windows Firewall có thể hỏi ở lần đầu gặp đường dẫn này. Cloudflare Tunnel sử dụng kết nối đi ra từ máy chủ. [Cấu hình tường lửa cho Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
 
+Khi connector báo hết địa chỉ Cloudflare khả dụng, **Thử lại bằng HTTP/2 · IP tự động** khởi chạy lại tunnel với HTTP/2 và địa chỉ IPv4/IPv6 tự động trong phiên đó. Để thay đổi lựa chọn cho các phiên sau, dùng **Cấu hình Cloudflare**.
+
 Trên Windows, bấm **×** để ẩn cửa sổ và tiếp tục phục vụ. Giữ **Ctrl** rồi bấm **×** trên cửa sổ chính để dừng máy chủ và thoát hẳn TranferIt. Nhấp đúp biểu tượng khay hoặc chọn **Cài đặt…** để mở lại cửa sổ đã ẩn. Menu khay có các lệnh bật, dừng, khởi động lại máy chủ và thoát. Trong tab **Nhật ký**, yêu cầu hiển thị giờ của máy, độ lệch UTC, IP kết nối và thông tin thiết bị khi có. Bạn có thể sao chép nhật ký và sẽ thấy thông báo xác nhận.
 
 Nếu mở EXE trong lúc TranferIt đang chạy, ứng dụng báo phiên hiện tại đang hoạt động. Trên Windows, mở lại cửa sổ từ biểu tượng TranferIt ở khay hệ thống.

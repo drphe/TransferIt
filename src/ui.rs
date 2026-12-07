@@ -470,7 +470,7 @@ impl App {
                 self.speed = SpeedMeter::new(&server);
                 self.server = Some(server);
                 if self.config.cloudflare_sharing {
-                    self.start_cloudflare();
+                    self.start_cloudflare(false);
                 }
                 if self.save() && skipped > 0 {
                     let lang = self.config.language;
@@ -763,11 +763,11 @@ impl App {
         }
     }
 
-    fn start_cloudflare(&mut self) {
+    fn start_cloudflare(&mut self, recover_edge: bool) {
         let Some(server) = &self.server else {
             return;
         };
-        match Tunnel::launch(server, &self.runtime, &self.config) {
+        match Tunnel::launch(server, &self.runtime, &self.config, recover_edge) {
             Ok(tunnel) => {
                 self.tunnel = Some(tunnel);
                 self.tunnel_status = TunnelStatus::Starting(None);
@@ -794,9 +794,16 @@ impl App {
                 Ok(TunnelEvent::Issue(message)) => {
                     self.log.add(format_args!("Cloudflare Tunnel · {message}"));
                     if let TunnelStatus::Starting(issue) = &mut self.tunnel_status {
-                        *issue = Some(message.clone());
+                        if issue
+                            .as_deref()
+                            .is_none_or(|current| !cloudflare::edge_addresses_unavailable(current))
+                        {
+                            *issue = Some(message.clone());
+                        }
+                        last_issue = issue.clone();
+                    } else {
+                        last_issue = Some(message);
                     }
-                    last_issue = Some(message);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -831,7 +838,7 @@ impl App {
             }
             self.save();
         } else if self.server.is_some() {
-            self.start_cloudflare();
+            self.start_cloudflare(false);
             self.save();
         } else {
             self.start_server();
@@ -1199,17 +1206,31 @@ impl App {
                     }
                 }
                 TunnelStatus::Failed(error) => {
+                    let recover_edge = cloudflare::edge_addresses_unavailable(error);
                     ui.label(RichText::new(error).color(palette.error));
+                    if recover_edge {
+                        ui.label(lang.text(
+                            "Hết địa chỉ Cloudflare khả dụng. Lần thử lại này dùng HTTP/2 và tự chọn IPv4/IPv6.",
+                            "No Cloudflare addresses available. Retry with HTTP/2 and automatic IPv4/IPv6.",
+                        ));
+                    }
                     if button(
                         ui,
                         Icon::Link,
-                        lang.text("Thử lại Cloudflare", "Retry Cloudflare"),
+                        if recover_edge {
+                            lang.text(
+                                "Thử lại bằng HTTP/2 · IP tự động",
+                                "Retry with HTTP/2 · Auto IP",
+                            )
+                        } else {
+                            lang.text("Thử lại Cloudflare", "Retry Cloudflare")
+                        },
                         ButtonStyle::Secondary,
                     )
                     .clicked()
                     {
                         self.tunnel = None;
-                        self.start_cloudflare();
+                        self.start_cloudflare(recover_edge);
                     }
                 }
                 TunnelStatus::Off if !self.config.cloudflare_sharing => {
@@ -1992,8 +2013,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Giảm độ trễ phản hồi HTTPS và xác thực khi truy cập từ mạng LAN.",
-                "Reduce HTTPS response and authentication latency for LAN access.",
+                "Thử lại bằng HTTP/2 và IP tự động khi Cloudflare hết địa chỉ khả dụng.",
+                "Retry with HTTP/2 and automatic IP selection when Cloudflare has no usable edge addresses.",
             ));
         });
     }
