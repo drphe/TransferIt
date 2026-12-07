@@ -163,7 +163,9 @@ impl Listener {
             .with_state(authority);
         let server = {
             let _entered = runtime.enter();
-            axum_server::from_tcp(socket)?.handle(handle.clone())
+            axum_server::from_tcp(socket)?
+                .acceptor(axum_server::accept::NoDelayAcceptor)
+                .handle(handle.clone())
         };
         runtime.spawn(server.serve(router.into_make_service()));
         Ok(Self { addr, handle })

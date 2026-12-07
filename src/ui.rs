@@ -1992,8 +1992,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Trang chính có nút hình khiên để cài chứng chỉ HTTPS nội bộ cho các thiết bị trong mạng LAN.",
-                "The home page has a shield button to set up local HTTPS certificates on LAN devices.",
+                "Giảm độ trễ phản hồi HTTPS và xác thực khi truy cập từ mạng LAN.",
+                "Reduce HTTPS response and authentication latency for LAN access.",
             ));
         });
     }

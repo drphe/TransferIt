@@ -42,13 +42,16 @@ impl<S> Accept<TcpStream, S> for Traffic {
     type Future = Ready<io::Result<(TrafficStream, S)>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
-        ready(Ok((
-            TrafficStream {
-                stream,
-                counters: self.0.clone(),
-            },
-            service,
-        )))
+        // Send short TLS and HTTP responses promptly, even with unacknowledged data.
+        ready(stream.set_nodelay(true).map(|()| {
+            (
+                TrafficStream {
+                    stream,
+                    counters: self.0.clone(),
+                },
+                service,
+            )
+        }))
     }
 }
 
@@ -128,6 +131,7 @@ mod tests {
             let (stream, _) = listener.accept().await?;
             let traffic = Traffic::default();
             let (mut server, ()) = traffic.accept(stream, ()).await?;
+            assert!(server.stream.nodelay()?);
 
             client.write_all(b"upload").await?;
             server.read_exact(&mut [0; 6]).await?;
