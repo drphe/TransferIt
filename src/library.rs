@@ -425,16 +425,20 @@ pub fn format_size(bytes: u64) -> String {
 pub fn landing<'a>(
     shares: impl ExactSizeIterator<Item = (&'a str, crate::config::ShareKind, bool)>,
     table: bool,
+    trust_page: Option<&str>,
 ) -> Response {
     use crate::config::ShareKind;
     let total = shares.len();
     let grid_current = if table { "" } else { " aria-current=\"page\"" };
     let table_current = if table { " aria-current=\"page\"" } else { "" };
+    let trust = trust_page.map(|href| format!(
+        r#"<a class="trust-link" href="{href}" aria-label="Cài chứng chỉ HTTPS" title="Cài chứng chỉ HTTPS"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4 3.2 7 7 9 3.8-2 7-5 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></a>"#
+    )).unwrap_or_default();
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>TranferIt · Thư mục chia sẻ</title>
 <link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
-<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a>{THEME_CONTROLS}</header><main>
+<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a>{THEME_CONTROLS}{trust}</header><main>
 <section class="toolbar"><div><h1>Thư mục chia sẻ</h1><p>{total} thư mục</p></div>
 <div class="views" aria-label="Chế độ hiển thị"><a href="/"{grid_current}>Lưới</a>
 <a href="/?view=table"{table_current}>Bảng</a></div></section>"#

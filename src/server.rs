@@ -96,6 +96,7 @@ struct Service {
     log: Log,
     transfers: crate::transfer::Transfers,
     screens: crate::screen::Shares,
+    local_authority: Option<local_tls::setup::PublicAuthority>,
 }
 
 fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -419,6 +420,19 @@ async fn logged_response(
 
 async fn respond(state: &Service, scope: crate::screen::Scope, request: Request) -> Response {
     let path = request.uri().path();
+    if matches!(path, local_tls::setup::PAGE | local_tls::setup::CERT) {
+        if scope == crate::screen::Scope::Lan
+            && matches!(request.method().as_str(), "GET" | "HEAD")
+            && let Some(authority) = &state.local_authority
+        {
+            return if path == local_tls::setup::PAGE {
+                authority.page()
+            } else {
+                authority.download()
+            };
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if path.starts_with(crate::screen::PREFIX) || path == crate::screen::SCRIPT {
         return state.screens.respond(request.method(), path, scope);
     }
@@ -474,6 +488,8 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
                 .iter()
                 .map(|(name, share)| (name.as_str(), share.kind, share.readonly)),
             table,
+            (scope == crate::screen::Scope::Lan && state.local_authority.is_some())
+                .then_some(local_tls::setup::PAGE),
         );
     }
     if url == "/" || (url == "*" && request.method() == "OPTIONS") {
@@ -652,6 +668,7 @@ pub struct Server {
     pub transfers: crate::transfer::Transfers,
     pub screens: crate::screen::Shares,
     traffic: Traffic,
+    certificate_setup: Option<local_tls::setup::Listener>,
 }
 
 impl Drop for Server {
@@ -719,22 +736,22 @@ impl Server {
                 }
             })
             .collect();
-        let tls = if config.https {
+        let (tls, local_authority) = if config.https {
             let _ = rustls::crypto::ring::default_provider().install_default();
-            let (cert, key) =
-                local_tls::paths(config.lan, hostname.as_deref()).context(lang.text(
+            let (cert, key, authority) = local_tls::issue(config.lan, hostname.as_deref())
+                .context(lang.text(
                     "Không tạo được chứng chỉ mã hóa cục bộ",
                     "Could not create a local encryption certificate",
                 ))?;
             let tls = runtime
-                .block_on(RustlsConfig::from_pem_file(&cert, &key))
+                .block_on(RustlsConfig::from_pem(cert, key))
                 .context(lang.text(
                     "Không tải được chứng chỉ mã hóa cục bộ",
                     "Could not load the local encryption certificate",
                 ))?;
-            Some(tls)
+            (Some(tls), Some(authority))
         } else {
-            None
+            (None, None)
         };
         let ip = if config.lan {
             Ipv4Addr::UNSPECIFIED
@@ -760,6 +777,22 @@ impl Server {
             .autoindex(true)
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
+        let certificate_setup =
+            local_authority
+                .as_ref()
+                .and_then(|authority| {
+                    match local_tls::setup::Listener::start(ip, authority.clone(), runtime) {
+                        Ok(setup) => Some(setup),
+                        Err(error) => {
+                            let message = lang.text(
+                                "Không mở được trang cài chứng chỉ",
+                                "Could not start the certificate setup page",
+                            );
+                            log.add(format_args!("{message}: {error}"));
+                            None
+                        }
+                    }
+                });
         let transfers = crate::transfer::Transfers::new(received);
         let screens = crate::screen::Shares::default();
         let state = Arc::new(Service {
@@ -769,6 +802,7 @@ impl Server {
             shares: shares.clone(),
             log: log.clone(),
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
+            local_authority,
         });
         let router = Router::new().fallback(serve).with_state(state.clone());
         let handle = Handle::new();
@@ -812,6 +846,7 @@ impl Server {
             transfers,
             screens,
             traffic,
+            certificate_setup,
         })
     }
 
@@ -855,6 +890,25 @@ impl Server {
 
     pub fn traffic_totals(&self) -> TrafficTotals {
         self.traffic.totals()
+    }
+
+    pub fn certificate_setup(&self) -> Option<(Option<u16>, &str)> {
+        let authority = self.service.local_authority.as_ref()?;
+        Some((
+            self.certificate_setup
+                .as_ref()
+                .map(|setup| setup.addr.port()),
+            authority.fingerprint(),
+        ))
+    }
+
+    #[cfg(windows)]
+    pub fn trust_local_https(&self) -> Result<()> {
+        self.service
+            .local_authority
+            .as_ref()
+            .context("Local HTTPS is not running")?
+            .trust_on_windows()
     }
 
     pub fn share_active(&self, index: usize) -> bool {
@@ -903,6 +957,9 @@ impl Server {
     }
 
     pub fn stop(&self) {
+        if let Some(setup) = &self.certificate_setup {
+            setup.stop();
+        }
         self.transfers.revoke();
         self.screens.stop(None);
         self.handle.graceful_shutdown(Some(Duration::from_secs(2)));

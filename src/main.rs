@@ -4,6 +4,7 @@ mod cloudflare;
 mod config;
 mod library;
 mod screen;
+mod secret;
 mod server;
 mod transfer;
 #[cfg(windows)]

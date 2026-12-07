@@ -1130,6 +1130,64 @@ impl App {
                     lang.text("Sao chép IP", "Copy IP"),
                 );
             }
+            if let Some((port, fingerprint)) = self
+                .server
+                .as_ref()
+                .and_then(Server::certificate_setup)
+                .map(|(port, hash)| (port, hash.to_owned()))
+            {
+                if let Some(port) = port {
+                    let name = ip
+                        .map(|ip| ip.to_string())
+                        .or_else(|| host.clone())
+                        .unwrap_or_else(|| "127.0.0.1".into());
+                    ui.label(if self.config.lan {
+                        lang.text(
+                            "Trang cài chứng chỉ cho thiết bị LAN",
+                            "Certificate setup for LAN devices",
+                        )
+                    } else {
+                        lang.text(
+                            "Trang cài chứng chỉ trên máy này",
+                            "Certificate setup on this PC",
+                        )
+                    });
+                    self.address_row(
+                        ui,
+                        &format!("http://{name}:{port}/"),
+                        lang.text("Sao chép URL", "Copy URL"),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    #[cfg(windows)]
+                    if button(
+                        ui,
+                        Icon::Shield,
+                        lang.text("Tin cậy HTTPS trên máy này", "Trust HTTPS on this PC"),
+                        ButtonStyle::Secondary,
+                    ).clicked() {
+                        match self.server.as_ref().unwrap().trust_local_https() {
+                            Ok(()) => self.notice = Some((true, lang.text(
+                                "Đã tin cậy chứng chỉ cho tài khoản Windows hiện tại. Mở lại trình duyệt.",
+                                "Certificate trusted for the current Windows user. Reopen your browser.",
+                            ).into())),
+                            Err(error) => self.report(error.context(lang.text(
+                                "Không cài được chứng chỉ HTTPS",
+                                "Could not install the HTTPS certificate",
+                            ))),
+                        }
+                    }
+                    if button(ui, Icon::Copy, lang.text("Sao chép SHA-256", "Copy SHA-256"), ButtonStyle::Secondary).clicked() {
+                        self.copy_address(fingerprint.clone(), lang.text("Đã sao chép mã SHA-256.", "SHA-256 fingerprint copied."));
+                    }
+                });
+                ui.label(
+                    RichText::new(format!("SHA-256  {fingerprint}"))
+                        .monospace()
+                        .size(12.0)
+                        .color(palette.muted),
+                );
+            }
             match &self.tunnel_status {
                 TunnelStatus::Starting(issue) => {
                     ui.label(lang.text(
@@ -1934,8 +1992,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Thư viện Document lập chỉ mục nền, tìm kiếm trong thư mục đang mở và hiển thị thông tin tệp cùng nút tải xuống.",
-                "Document libraries build an index in the background, search the open folder, and show file details with a download button.",
+                "Trang chính có nút hình khiên để cài chứng chỉ HTTPS nội bộ cho các thiết bị trong mạng LAN.",
+                "The home page has a shield button to set up local HTTPS certificates on LAN devices.",
             ));
         });
     }

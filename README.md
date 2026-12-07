@@ -65,7 +65,10 @@ Bấm **Refresh** khi máy chủ đang chạy. TranferIt dừng phiên hiện t�
 
 ### Truy cập LAN và khay hệ thống
 
-Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. HTTP là mặc định. Bật **Mã hóa dữ liệu** để dùng HTTPS với chứng chỉ tự ký cho tên máy chủ và IP hiện tại, thời hạn khoảng 50 năm. Khi tên hoặc IP đổi, khởi động lại máy chủ để dùng chứng chỉ tương ứng. Trình duyệt có thể yêu cầu tin cậy chứng chỉ tự ký.
+Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. HTTP là mặc định. **Mã hóa dữ liệu** bật HTTPS bằng CA nội bộ của TranferIt. CA có thời hạn khoảng 50 năm. Khi khởi động máy chủ, TranferIt cấp chứng chỉ HTTPS mới cho tên và IP hiện tại từ cùng CA. Khóa CA trên Windows được bảo vệ bằng DPAPI của tài khoản hiện tại.
+
+- Trên máy Windows chạy TranferIt, vào **Kết nối → Tin cậy HTTPS trên máy này** rồi mở lại trình duyệt.
+- Trên thiết bị khác, mở URL **Trang cài chứng chỉ cho thiết bị LAN** hiển thị trong **Kết nối**. Nếu đã vào được trang chính HTTPS, có thể bấm biểu tượng khiên. Tải `TranferIt-Local-CA.cer`, xác minh mã SHA-256 của tệp theo mã trên máy chủ, rồi cài vào kho tin cậy của thiết bị theo hướng dẫn. Trang cài đặt dùng một cổng riêng và chỉ phục vụ chứng chỉ công khai cùng hướng dẫn. Các phiên bản đã từng cài chứng chỉ tự ký cũ cần tin cậy CA mới một lần.
 
 ### Chia sẻ qua Cloudflare Tunnel
 
