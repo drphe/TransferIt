@@ -252,10 +252,7 @@ impl App {
                         "Enable LAN access in Connection."
                     )
                 );
-                let ip = server::local_ip().context(lang.text(
-                    "Không tìm thấy IP trong mạng LAN.",
-                    "No LAN address is available.",
-                ))?;
+                let ip = self.server.as_ref().unwrap().lan_ipv4()?;
                 Ok(self.url(&ip.to_string()))
             }
             Scope::Internet => match &self.tunnel_status {

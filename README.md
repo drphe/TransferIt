@@ -16,7 +16,7 @@ Trong **Thư mục chia sẻ**, bấm **Ngừng chia sẻ** để tạm ẩn m�
 
 ### Truyền tệp giữa máy tính và điện thoại
 
-Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Mở **Truyền tệp**, chọn **Gửi** hoặc **Nhận** trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Sau khi kết nối, bạn có thể chuyển loại ngay ở một trong hai thiết bị và cả hai giao diện sẽ cập nhật.
+Trong **Kết nối**, bật **Cho phép truy cập từ mạng LAN** và khởi động máy chủ. Mở **Truyền tệp**, chọn **Gửi** hoặc **Nhận** trên máy tính, rồi quét mã bằng điện thoại cùng mạng Wi-Fi. Mã QR LAN dùng địa chỉ IPv4 cả khi bật HTTPS. Sau khi kết nối, bạn có thể chuyển loại ngay ở một trong hai thiết bị và cả hai giao diện sẽ cập nhật.
 
 - **Tệp** cho phép gửi một hoặc nhiều tệp. Chọn thư mục lưu trên máy tính trước khi nhận. Mỗi tệp gửi từ điện thoại tối đa 2 GB. Nhấp vào thông báo Windows để mở thư mục lưu.
 - **Thư mục** đóng gói thư mục gửi từ máy tính thành ZIP để tải trên điện thoại. Khi điện thoại hỗ trợ chọn thư mục, TranferIt lưu lại cây thư mục của các tệp đã gửi. Với trình duyệt thiếu trình chọn thư mục, có thể gửi ZIP qua mục **Tệp**.
@@ -65,7 +65,9 @@ Bấm **Refresh** khi máy chủ đang chạy. TranferIt dừng phiên hiện t�
 
 ### Truy cập LAN và khay hệ thống
 
-Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. URL IPv4 phụ hiển thị bên dưới URL .local để dùng trên thiết bị hoặc mạng không hỗ trợ mDNS. Windows Firewall có thể cần cho phép TCP trên cổng máy chủ và UDP 5353 trên mạng riêng. HTTP là mặc định. **Mã hóa dữ liệu** bật HTTPS bằng CA nội bộ của TranferIt. CA có thời hạn khoảng 50 năm. Khi khởi động máy chủ, TranferIt cấp chứng chỉ HTTPS mới cho tên và IP hiện tại từ cùng CA. Khóa CA trên Windows được bảo vệ bằng DPAPI của tài khoản hiện tại.
+Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết nối. Tab **Kết nối** ưu tiên hiển thị URL IPv4. Tên mặc định là `bs-phe.local`. Dừng máy chủ để đổi **Tên máy chủ trong LAN**, rồi bấm **Áp dụng tên**. Nếu mDNS lỗi khi đăng ký, TranferIt ghi vào **Nhật ký** và tiếp tục phục vụ qua IP. Nếu `.local` không đến được nhưng IP hoạt động, hãy kiểm tra mạng gia đình được đặt là **Riêng tư** và tường lửa cho phép UDP 5353 trên mạng đó. Truy cập bằng IP cần TCP trên cổng máy chủ.
+
+HTTP là mặc định. **Mã hóa dữ liệu** bật HTTPS bằng CA nội bộ của TranferIt. CA có thời hạn khoảng 50 năm. Khi khởi động máy chủ, TranferIt cấp chứng chỉ HTTPS mới cho tên và các địa chỉ IPv4 LAN đang hoạt động từ cùng CA. Nếu IP mới xuất hiện sau khi khởi động, **Làm mới máy chủ** để cấp lại chứng chỉ trước khi tạo mã QR dùng IP đó. Khóa CA trên Windows được bảo vệ bằng DPAPI của tài khoản hiện tại.
 
 - Trên máy Windows chạy TranferIt, vào **Kết nối → Tin cậy HTTPS trên máy này** rồi mở lại trình duyệt.
 - Trên thiết bị khác, mở URL **Trang cài chứng chỉ cho thiết bị LAN** hiển thị trong **Kết nối**. Nếu đã vào được trang chính HTTPS, có thể bấm biểu tượng khiên. Tải `TranferIt-Local-CA.cer`, xác minh mã SHA-256 của tệp theo mã trên máy chủ, rồi cài vào kho tin cậy của thiết bị theo hướng dẫn. Trang cài đặt dùng một cổng riêng và chỉ phục vụ chứng chỉ công khai cùng hướng dẫn. Các phiên bản đã từng cài chứng chỉ tự ký cũ cần tin cậy CA mới một lần.

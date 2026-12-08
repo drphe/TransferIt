@@ -628,6 +628,7 @@ impl Mdns {
         registration
             .daemon
             .disable_interface(mdns_sd::IfKind::LoopbackV4)?;
+        registration.daemon.set_ip_check_interval(5)?;
         let events = registration.daemon.monitor()?;
         registration.daemon.register(info)?;
         runtime.spawn(async move {
@@ -669,6 +670,7 @@ pub struct Server {
     pub screens: crate::screen::Shares,
     traffic: Traffic,
     certificate_setup: Option<local_tls::setup::Listener>,
+    certificate_ips: Option<Vec<Ipv4Addr>>,
 }
 
 impl Drop for Server {
@@ -736,10 +738,14 @@ impl Server {
                 }
             })
             .collect();
-        let (tls, local_authority) = if config.https {
+        let certificate_ips =
+            config
+                .https
+                .then(|| if config.lan { lan_ipv4s() } else { Vec::new() });
+        let (tls, local_authority) = if let Some(ips) = &certificate_ips {
             let _ = rustls::crypto::ring::default_provider().install_default();
-            let (cert, key, authority) = local_tls::issue(config.lan, hostname.as_deref())
-                .context(lang.text(
+            let (cert, key, authority) =
+                local_tls::issue(ips, hostname.as_deref()).context(lang.text(
                     "Không tạo được chứng chỉ mã hóa cục bộ",
                     "Could not create a local encryption certificate",
                 ))?;
@@ -764,14 +770,21 @@ impl Server {
         ))?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
-        let mdns = hostname
-            .as_deref()
-            .map(|name| Mdns::register(name, port, config.https, runtime, log.clone()))
-            .transpose()
-            .context(lang.text(
-                "Không khởi tạo được tên .local qua mDNS",
-                "Could not register the .local hostname via mDNS",
-            ))?;
+        let mdns = hostname.as_deref().and_then(|name| {
+            match Mdns::register(name, port, config.https, runtime, log.clone()) {
+                Ok(mdns) => Some(mdns),
+                Err(error) => {
+                    log.add(format_args!(
+                        "mDNS · {}: {error:#}",
+                        lang.text(
+                            "Không đăng ký được tên .local. Hãy dùng địa chỉ IP",
+                            "Could not register the .local hostname. Use the IP address",
+                        )
+                    ));
+                    None
+                }
+            }
+        });
         let root = DavHandler::builder()
             .filesystem(LocalFs::new(shares.root.path(), false, false, false))
             .autoindex(true)
@@ -847,7 +860,31 @@ impl Server {
             screens,
             traffic,
             certificate_setup,
+            certificate_ips,
         })
+    }
+
+    pub fn lan_ipv4(&self) -> Result<Ipv4Addr> {
+        let lang = self.log.language();
+        let mut addresses = lan_ipv4s().into_iter().peekable();
+        anyhow::ensure!(
+            addresses.peek().is_some(),
+            "{}",
+            lang.text(
+                "Không tìm thấy địa chỉ IPv4 trong mạng LAN.",
+                "No LAN IPv4 address is available.",
+            )
+        );
+        addresses
+            .find(|ip| {
+                self.certificate_ips
+                    .as_ref()
+                    .is_none_or(|ips| ips.contains(ip))
+            })
+            .context(lang.text(
+                "IP mạng LAN đã đổi. Hãy làm mới máy chủ để cập nhật chứng chỉ HTTPS.",
+                "The LAN IP changed. Restart the server to update its HTTPS certificate.",
+            ))
     }
 
     pub fn cloudflare_origin(
@@ -985,10 +1022,36 @@ impl Drop for CloudflareOrigin {
 }
 
 pub fn local_ip() -> Option<Ipv4Addr> {
+    lan_ipv4s().into_iter().next()
+}
+
+fn lan_ipv4s() -> Vec<Ipv4Addr> {
+    let preferred = route_ipv4();
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return preferred.into_iter().collect();
+    };
+    let mut addresses: Vec<_> = interfaces
+        .into_iter()
+        .filter(|iface| iface.is_oper_up() && !iface.is_p2p())
+        .filter_map(|iface| match iface.ip() {
+            IpAddr::V4(ip) if usable_ipv4(ip) => Some(ip),
+            _ => None,
+        })
+        .collect();
+    addresses.sort_unstable_by_key(|ip| (!ip.is_private(), Some(*ip) != preferred, *ip));
+    addresses.dedup();
+    addresses
+}
+
+fn usable_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_multicast()
+}
+
+fn route_ipv4() -> Option<Ipv4Addr> {
     let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) => Some(ip),
+        IpAddr::V4(ip) if usable_ipv4(ip) => Some(ip),
         _ => None,
     }
 }

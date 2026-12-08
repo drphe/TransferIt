@@ -733,16 +733,6 @@ impl App {
         format!("{protocol}://{host}:{port}/")
     }
 
-    fn server_endpoint(&self, hostname: Option<&str>, ip: Option<std::net::Ipv4Addr>) -> String {
-        if let Some(hostname) = hostname {
-            self.url(hostname)
-        } else if let Some(ip) = ip {
-            self.url(&ip.to_string())
-        } else {
-            self.url("127.0.0.1")
-        }
-    }
-
     fn copy_address(&mut self, value: String, confirmation: &str) {
         let result = match &mut self.clipboard {
             Some(clipboard) => clipboard.set_text(value),
@@ -1095,9 +1085,17 @@ impl App {
     fn server_page(&mut self, ui: &mut Ui) {
         let lang = self.config.language;
         let palette = Palette::get(ui);
-        let ip = self.config.lan.then(server::local_ip).flatten();
+        let lan_address = self.config.lan.then(|| match &self.server {
+            Some(server) => server.lan_ipv4(),
+            None => server::local_ip().context(lang.text(
+                "Không tìm thấy địa chỉ IPv4 trong mạng LAN.",
+                "No LAN IPv4 address is available.",
+            )),
+        });
+        let ip = lan_address
+            .as_ref()
+            .and_then(|result| result.as_ref().ok().copied());
         let host = self.config.hostname().ok().flatten();
-        let endpoint = self.server_endpoint(host.as_deref(), ip);
         let public = match &self.tunnel_status {
             TunnelStatus::Ready(connection) => Some(connection.clone()),
             _ => None,
@@ -1129,13 +1127,24 @@ impl App {
                 ui.separator();
                 ui.label(lang.text("Địa chỉ trong mạng nội bộ", "Local network address"));
             }
-            self.address_row(ui, &endpoint, lang.text("Sao chép URL", "Copy URL"));
-            if let (Some(_), Some(ip)) = (&host, ip) {
+            if let Some(ip) = ip {
                 self.address_row(
                     ui,
                     &self.url(&ip.to_string()),
                     lang.text("Sao chép IP", "Copy IP"),
                 );
+            }
+            if let Some(host) = &host {
+                self.address_row(ui, &self.url(host), lang.text("Sao chép URL", "Copy URL"));
+            } else if ip.is_none() {
+                self.address_row(
+                    ui,
+                    &self.url("127.0.0.1"),
+                    lang.text("Sao chép URL", "Copy URL"),
+                );
+            }
+            if let Some(Err(error)) = &lan_address {
+                ui.label(RichText::new(error.to_string()).color(palette.muted));
             }
             if let Some((port, fingerprint)) = self
                 .server
@@ -1145,6 +1154,7 @@ impl App {
             {
                 if let Some(port) = port {
                     let name = ip
+                        .or_else(|| self.config.lan.then(server::local_ip).flatten())
                         .map(|ip| ip.to_string())
                         .or_else(|| host.clone())
                         .unwrap_or_else(|| "127.0.0.1".into());
@@ -1401,18 +1411,7 @@ impl App {
                     "Enable LAN access in Connection"
                 )
             );
-            let host = if self.config.https {
-                self.config
-                    .hostname()?
-                    .context(lang.text("Chưa đặt tên máy cho HTTPS", "Set a hostname for HTTPS"))?
-            } else {
-                server::local_ip()
-                    .context(lang.text(
-                        "Không tìm thấy địa chỉ IPv4 của máy tính",
-                        "Could not find this computer’s IPv4 address",
-                    ))?
-                    .to_string()
-            };
+            let host = server.lan_ipv4()?.to_string();
             let ticket = match self.transfer_mode {
                 TransferMode::Receive => {
                     let ticket = server.transfers.issue(None, lang)?;

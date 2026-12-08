@@ -13,13 +13,14 @@ use setup::PublicAuthority;
 use std::{
     fs,
     io::Write,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use time::{Duration, OffsetDateTime};
 
 pub(super) fn issue(
-    lan: bool,
+    ips: &[Ipv4Addr],
     hostname: Option<&str>,
 ) -> Result<(Vec<u8>, Vec<u8>, PublicAuthority)> {
     let mut names = vec![
@@ -27,11 +28,7 @@ pub(super) fn issue(
         "127.0.0.1".to_owned(),
         "::1".to_owned(),
     ];
-    if lan {
-        if let Some(ip) = super::local_ip() {
-            names.push(ip.to_string());
-        }
-    }
+    names.extend(ips.iter().map(Ipv4Addr::to_string));
     if let Some(hostname) = hostname {
         names.push(hostname.to_owned());
     }
