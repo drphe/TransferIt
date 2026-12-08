@@ -77,7 +77,7 @@ HTTP là mặc định. **Mã hóa dữ liệu** bật HTTPS bằng CA nội b�
 
 ### Chia sẻ qua Cloudflare Tunnel
 
-Bật **Cho phép đồng bộ Sync qua Cloudflare** để app iPhone dùng tunnel HTTPS cho thư mục Sync. Tùy chọn này mở danh sách Sync và cho phép các thao tác tạo thư mục, tải lên trong vùng **Document** và **Camera Upload** sau khi xác thực.
+Đăng nhập TranferIt trên iPhone bằng URL HTTPS của tunnel để đồng bộ các thư mục **Sync**. Sau khi xác thực, ứng dụng có thể tạo thư mục và tải tệp lên trong vùng **Document** và **Camera Upload**.
 
 
 Trong **Kết nối**, mở **Cấu hình Cloudflare** và chọn chế độ.

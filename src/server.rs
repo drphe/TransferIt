@@ -24,11 +24,7 @@ use std::{
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -103,7 +99,6 @@ struct Service {
     transfers: crate::transfer::Transfers,
     screens: crate::screen::Shares,
     local_authority: Option<local_tls::setup::PublicAuthority>,
-    remote_sync: AtomicBool,
 }
 
 fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -446,9 +441,7 @@ async fn serve_cloudflare(
 }
 
 fn remote_sync_write(state: &Service, request: &Request) -> bool {
-    if !state.remote_sync.load(Ordering::Relaxed)
-        || !matches!(request.method().as_str(), "PUT" | "MKCOL")
-    {
+    if !matches!(request.method().as_str(), "PUT" | "MKCOL") {
         return false;
     }
     let url = request.uri().path();
@@ -576,9 +569,6 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             .into_response();
     }
     if url == "/.tranferit-sync/" {
-        if scope != crate::screen::Scope::Lan && !state.remote_sync.load(Ordering::Relaxed) {
-            return StatusCode::NOT_FOUND.into_response();
-        }
         if request.method() != "GET" {
             return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response();
         }
@@ -954,7 +944,6 @@ impl Server {
             log: log.clone(),
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
             local_authority,
-            remote_sync: AtomicBool::new(config.cloudflare_sync),
         });
         let router = Router::new().fallback(serve).with_state(state.clone());
         let handle = Handle::new();
@@ -1066,10 +1055,6 @@ impl Server {
 
     pub fn traffic_totals(&self) -> TrafficTotals {
         self.traffic.totals()
-    }
-
-    pub fn set_cloudflare_sync(&self, enabled: bool) {
-        self.service.remote_sync.store(enabled, Ordering::Relaxed);
     }
 
     pub fn certificate_setup(&self) -> Option<(Option<u16>, &str)> {
@@ -1399,19 +1384,6 @@ mod tests {
             let upload = format!("http://{}/sync/Document/new.txt", origin.addr);
             let credentials =
                 |request: reqwest::RequestBuilder| request.basic_auth("guest", Some("test"));
-            assert_eq!(
-                credentials(client.get(&sync_list)).send().await?.status(),
-                404
-            );
-            assert_eq!(
-                credentials(client.put(&upload))
-                    .body("abc")
-                    .send()
-                    .await?
-                    .status(),
-                405
-            );
-            server.set_cloudflare_sync(true);
             assert_eq!(client.get(&sync_list).send().await?.status(), 401);
             assert_eq!(
                 credentials(client.get(sync_list))

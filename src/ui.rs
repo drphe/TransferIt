@@ -1334,22 +1334,6 @@ impl App {
         {
             self.set_remote_sharing();
         }
-        if aligned_checkbox(
-            ui,
-            &mut self.config.cloudflare_sync,
-            lang.text(
-                "Cho phép đồng bộ Sync qua Cloudflare",
-                "Allow Sync over Cloudflare",
-            ),
-        )
-        .changed()
-        {
-            if let Some(server) = &self.server {
-                server.set_cloudflare_sync(self.config.cloudflare_sync);
-            }
-            self.dirty = true;
-            self.save();
-        }
         if button(
             ui,
             Icon::Settings,
@@ -2028,8 +2012,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Tự tạo thư mục Document và Media cho Sync, cung cấp quyền chỉnh sửa thư mục cho TranferIt trên iPhone.",
-                "Creates Document and Media for Sync and exposes folder editing permissions to TranferIt on iPhone.",
+                "Đồng bộ thư mục Sync trực tiếp từ địa chỉ tunnel Cloudflare.",
+                "Sync folders directly through the Cloudflare tunnel URL.",
             ));
         });
     }
@@ -2064,10 +2048,13 @@ impl App {
                     }
                 });
             });
-            ui.label(RichText::new(lang.text(
-                "Media · WebDAV     Document · Thư viện tài liệu     Sync · Đồng bộ đọc/ghi qua LAN",
-                "Media · WebDAV     Document · Document library     Sync · Read/write sync over LAN"
-            )).color(palette.muted));
+            ui.label(
+                RichText::new(lang.text(
+                    "Media · WebDAV     Document · Thư viện tài liệu     Sync · Đồng bộ đọc/ghi",
+                    "Media · WebDAV     Document · Document library     Sync · Read/write sync",
+                ))
+                .color(palette.muted),
+            );
             if self.config.folders.is_empty() {
                 ui.label(
                     RichText::new(lang.text("Chưa có thư mục chia sẻ.", "No shared folders."))
