@@ -48,7 +48,7 @@ Khi trang xem màn hình hoặc truyền tệp qua QR mất kết nối, trang �
 
 - **Media** giữ cách truy cập WebDAV thông thường, ví dụ để ứng dụng nhạc hoặc video mở dữ liệu. Thư mục đã lưu từ phiên bản trước mặc định thuộc kiểu này.
 - **Document** mở thư viện trong trình duyệt, với chế độ **Lưới** kiểu kệ sách hoặc **Bảng**, đường dẫn điều hướng và thư mục con. Thư viện ẩn các mục có tên bắt đầu bằng dấu chấm hoặc được Windows đánh dấu Hidden. PDF có thể mở trong trình xem của trình duyệt. Các định dạng như DOCX tải về để mở bằng ứng dụng phù hợp. Ứng dụng khách WebDAV vẫn có thể dùng cùng đường dẫn và tuân theo quyền **Chỉ đọc** của thư mục.
-- **Sync** bật đọc và ghi để đồng bộ với TranferIt trên iPhone qua mạng LAN. Chọn thư mục và chiều đồng bộ trong tab **Đồng bộ** trên iPhone. Máy chủ chỉ thay tệp sau khi nhận đủ dữ liệu và kiểm tra tệp hiện tại. [Tải TranferIt cho iPhone](https://github.com/drphe/miniWebDav/blob/seafile-ios/dist/TranferIt-unsigned.ipa)
+- **Sync** bật đọc và ghi để đồng bộ với TranferIt trên iPhone qua mạng LAN. TranferIt tự tạo **Document** và **Media** bên trong thư mục chia sẻ. Chọn nhóm và chiều đồng bộ trong tab **Đồng bộ** trên iPhone. Camera Upload ghi ảnh và video vào **Media/Camera Uploads**. Máy chủ chỉ thay tệp sau khi nhận đủ dữ liệu và kiểm tra tệp hiện tại. [Tải TranferIt cho iPhone](https://github.com/drphe/miniWebDav/blob/seafile-ios/dist/TranferIt-unsigned.ipa)
 
 TranferIt tự lập chỉ mục nền khi thêm thư mục Document lần đầu. Tab **Thư mục chia sẻ** hiển thị tiến độ và cho phép tạm dừng, tiếp tục hoặc cập nhật chỉ mục. Chỉ mục được lưu trong thư mục dữ liệu của ứng dụng và giữ thông tin tên, kích thước, ngày tạo và ngày sửa. Sau khi thay đổi tệp, bấm **Cập nhật index** để tìm theo danh sách mới. Trong lúc cập nhật, tìm kiếm dùng bản chỉ mục đã hoàn thành gần nhất.
 
@@ -73,7 +73,7 @@ Bật **Cho phép truy cập từ mạng LAN** để thiết bị khác kết n�
 HTTP là mặc định. **Mã hóa dữ liệu** bật HTTPS bằng CA nội bộ của TranferIt. CA có thời hạn khoảng 50 năm. Khi khởi động máy chủ, TranferIt cấp chứng chỉ HTTPS mới cho tên và các địa chỉ IPv4 LAN đang hoạt động từ cùng CA. Nếu IP mới xuất hiện sau khi khởi động, **Làm mới máy chủ** để cấp lại chứng chỉ trước khi tạo mã QR dùng IP đó. Khóa CA trên Windows được bảo vệ bằng DPAPI của tài khoản hiện tại.
 
 - Trên máy Windows chạy TranferIt, vào **Kết nối → Tin cậy HTTPS trên máy này** rồi mở lại trình duyệt.
-- Trên thiết bị khác, mở URL **Trang cài chứng chỉ cho thiết bị LAN** hiển thị trong **Kết nối**. Nếu đã vào được trang chính HTTPS, có thể bấm biểu tượng khiên. Tải `TranferIt-Local-CA.cer`, xác minh mã SHA-256 của tệp theo mã trên máy chủ, rồi cài vào kho tin cậy của thiết bị theo hướng dẫn. Trang cài đặt dùng một cổng riêng và chỉ phục vụ chứng chỉ công khai cùng hướng dẫn. Các phiên bản đã từng cài chứng chỉ tự ký cũ cần tin cậy CA mới một lần.
+- Trong app TranferIt trên iPhone, nhập URL HTTPS và bấm **Cài đặt cert**. Đối chiếu SHA-256 trong popup với mã ở tab **Kết nối** của Windows, rồi cài vào app. Với Safari hoặc thiết bị khác, mở **Trang cài chứng chỉ cho thiết bị LAN** và làm theo hướng dẫn trên trang để cài vào kho tin cậy của thiết bị.
 
 ### Chia sẻ qua Cloudflare Tunnel
 

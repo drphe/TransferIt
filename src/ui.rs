@@ -2012,8 +2012,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Thêm thư mục Sync và tự phục hồi LocalSend khi kết nối mạng thay đổi.",
-                "Adds Sync folders and recovers LocalSend when the network changes.",
+                "Tự tạo thư mục Document và Media cho Sync, cung cấp quyền chỉnh sửa thư mục cho TranferIt trên iPhone.",
+                "Creates Document and Media for Sync and exposes folder editing permissions to TranferIt on iPhone.",
             ));
         });
     }
@@ -2347,6 +2347,13 @@ impl App {
             kind: self.new_share_kind,
             ..Share::default()
         };
+        if self.server.is_none()
+            && share.kind == ShareKind::Sync
+            && let Err(error) = server::prepare_sync_folder(&share.path)
+        {
+            self.report(error);
+            return;
+        }
         if let Some(server) = &mut self.server {
             if let Err(error) = server.add_share(&share, self.config.language) {
                 self.report(error);

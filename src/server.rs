@@ -120,6 +120,40 @@ struct SharedFolders {
     indexes: Catalog,
 }
 
+const SYNC_FOLDERS: [&str; 2] = ["Document", "Media"];
+
+pub fn prepare_sync_folder(base: &Path) -> Result<()> {
+    for name in SYNC_FOLDERS {
+        let path = base.join(name);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let info = fs::symlink_metadata(&path)?;
+                ensure!(
+                    info.is_dir() && !is_link(&info),
+                    "{} must be a regular folder",
+                    path.display()
+                );
+            }
+            Err(error) => return Err(error).with_context(|| path.display().to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn is_sync_root(share: &Mounted, path: &Path) -> bool {
+    share.kind == ShareKind::Sync
+        && path.parent() == Some(share.base.as_path())
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                SYNC_FOLDERS
+                    .iter()
+                    .any(|folder| name.eq_ignore_ascii_case(folder))
+            })
+}
+
 impl SharedFolders {
     fn add(&self, folder: &Share, lang: Language) -> Result<String> {
         let name = folder.name.trim().to_ascii_lowercase();
@@ -168,6 +202,9 @@ impl SharedFolders {
             "{} {name}",
             lang.text("Tên chia sẻ bị trùng", "Duplicate share name")
         );
+        if folder.kind == ShareKind::Sync {
+            prepare_sync_folder(&base)?;
+        }
         fs::create_dir(self.root.path().join(&name))?;
         mounts.insert(
             name.clone(),
@@ -482,6 +519,28 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             .into_response();
     }
     let url = request.uri().path();
+    if url == "/.tranferit-shares/" && request.method() == "GET" {
+        #[derive(serde::Serialize)]
+        struct ShareInfo<'a> {
+            name: &'a str,
+            kind: ShareKind,
+            writable: bool,
+        }
+        let mounts = state.shares.mounts.lock().unwrap();
+        let folders: Vec<_> = mounts
+            .iter()
+            .map(|(name, share)| ShareInfo {
+                name,
+                kind: share.kind,
+                writable: scope == crate::screen::Scope::Lan && !share.readonly,
+            })
+            .collect();
+        return (
+            [(header::CACHE_CONTROL, "private, no-store")],
+            axum::Json(folders),
+        )
+            .into_response();
+    }
     if url == "/.tranferit-sync/" {
         if scope != crate::screen::Scope::Lan {
             return StatusCode::NOT_FOUND.into_response();
@@ -541,7 +600,9 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
         return StatusCode::FORBIDDEN.into_response();
     };
     let method = request.method().as_str();
-    if source == share.base && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
+    if (source == share.base || is_sync_root(&share, &source))
+        && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND")
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     if share.kind == ShareKind::Sync && method == "PUT" {
@@ -587,7 +648,8 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
                         .then(|| checked_path(&share, dest.path()))
                         .flatten()
                 });
-            let Some(path) = path.filter(|path| *path != share.base) else {
+            let Some(path) = path.filter(|path| *path != share.base && !is_sync_root(&share, path))
+            else {
                 return StatusCode::FORBIDDEN.into_response();
             };
             Some(path)
