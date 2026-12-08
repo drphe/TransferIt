@@ -26,7 +26,7 @@ TranferIt xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để n
 
 Đánh dấu **Nhớ thiết bị** rồi bấm **Chấp nhận** để tự nhận tệp từ thiết bị đó trong các lần sau. TranferIt nhận diện thiết bị qua chứng chỉ TLS của LocalSend. Nếu thiết bị chưa xác minh được chứng chỉ hoặc đổi chứng chỉ, bạn xác nhận lần gửi theo cách thủ công. Khi đã có thiết bị được nhớ và thư mục lưu còn dùng được, LocalSend sẵn sàng ngay khi mở TranferIt. Vào **Cài đặt → Thiết bị LocalSend đã nhớ** để quên thiết bị.
 
-Nếu LocalSend báo lỗi UDP sau khi đổi mạng, TranferIt thử thiết lập lại socket và quét lại. Nếu đến bước gửi mới báo hết thời gian chờ TCP, mở LocalSend trên thiết bị nhận và kiểm tra hai thiết bị cùng Wi-Fi. **Nhập IP** giúp khi Wi-Fi chặn multicast, với điều kiện hai thiết bị vẫn truy cập được TCP cổng `53317` của nhau.
+Nếu LocalSend báo lỗi UDP sau khi đổi mạng, TranferIt thử thiết lập lại socket và quét lại. Nếu đến bước gửi mới báo hết thời gian chờ TCP, mở LocalSend trên thiết bị nhận và kiểm tra hai thiết bị cùng Wi-Fi. **Nhập IP** giúp khi Wi-Fi chặn multicast, với điều kiện hai thiết bị vẫn truy cập được TCP cổng `53317` của nhau. Truyền tệp lớn dùng thời hạn theo thời gian ngừng truyền dữ liệu; các gói tiến triển đều có thể tiếp tục lâu hơn 45 giây.
 
 Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
 

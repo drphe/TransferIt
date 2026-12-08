@@ -2012,8 +2012,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Đồng bộ thư mục Sync trực tiếp từ địa chỉ tunnel Cloudflare.",
-                "Sync folders directly through the Cloudflare tunnel URL.",
+                "LocalSend giữ kết nối khi tệp lớn vẫn đang được gửi.",
+                "LocalSend keeps large uploads active while data is flowing.",
             ));
         });
     }

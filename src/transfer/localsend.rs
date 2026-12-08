@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_server::Handle;
+use futures_util::StreamExt;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -89,12 +90,23 @@ fn peer_client(
     https: bool,
     fingerprint: Option<&str>,
 ) -> Result<reqwest::Client> {
+    peer_client_with_timeout(identity, https, fingerprint, Some(IDLE_TIMEOUT))
+}
+
+fn peer_client_with_timeout(
+    identity: &Identity,
+    https: bool,
+    fingerprint: Option<&str>,
+    response_timeout: Option<Duration>,
+) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
-        .read_timeout(IDLE_TIMEOUT)
         .tls_info(https && fingerprint.is_none());
+    if let Some(timeout) = response_timeout {
+        builder = builder.read_timeout(timeout);
+    }
     if https {
         let provider = rustls::crypto::ring::default_provider();
         let algorithms = provider.signature_verification_algorithms;
@@ -504,7 +516,8 @@ async fn send_files(
             files: manifest,
         })
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         anyhow::bail!(
             "{}",
@@ -527,14 +540,25 @@ async fn send_files(
         return Ok(0);
     }
     let session: Accepted = response.error_for_status()?.json().await?;
+    let upload_client = peer_client_with_timeout(
+        &identity,
+        peer.info.protocol == "https",
+        Some(&peer.info.fingerprint),
+        None,
+    )?;
     let result = async {
         let mut sent = 0;
         for (id, token) in &session.files {
             let file = files
                 .get(id.parse::<usize>()?)
                 .context("Unknown LocalSend file ID")?;
-            let stream = ReaderStream::new(tokio::fs::File::open(&file.path).await?);
-            client
+            let activity = Arc::new(Mutex::new(Instant::now()));
+            let body_activity = Arc::clone(&activity);
+            let stream = ReaderStream::new(tokio::fs::File::open(&file.path).await?).map(move |chunk| {
+                if chunk.is_ok() { *body_activity.lock().unwrap() = Instant::now(); }
+                chunk
+            });
+            let upload = upload_client
                 .post(peer.endpoint("upload"))
                 .query(&[
                     ("sessionId", session.session_id.as_str()),
@@ -543,9 +567,15 @@ async fn send_files(
                 ])
                 .header(reqwest::header::CONTENT_LENGTH, file.size)
                 .body(reqwest::Body::wrap_stream(stream))
-                .send()
-                .await?
-                .error_for_status()?;
+                .send();
+            tokio::select! {
+                biased;
+                response = upload => { response.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url)?; }
+                _ = upload_stalled(&activity, IDLE_TIMEOUT) => anyhow::bail!("{}", lang.text(
+                    "Gửi tệp bị gián đoạn vì kết nối không tiến triển.",
+                    "The upload stalled without network progress.",
+                )),
+            }
             sent += 1;
         }
         Ok(sent)
@@ -560,6 +590,16 @@ async fn send_files(
             .await;
     }
     result
+}
+
+async fn upload_stalled(activity: &Mutex<Instant>, idle: Duration) {
+    loop {
+        let last = *activity.lock().unwrap();
+        if last.elapsed() >= idle {
+            return;
+        }
+        tokio::time::sleep_until((last + idle).into()).await;
+    }
 }
 
 fn hex_sha256(value: &str) -> bool {
@@ -580,6 +620,28 @@ fn lan_address(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_upload_keeps_running_while_bytes_continue() -> Result<()> {
+        let runtime = Runtime::new()?;
+        runtime.block_on(async {
+            let idle = Duration::from_millis(160);
+            let activity = Arc::new(Mutex::new(Instant::now()));
+            let chunks = Arc::clone(&activity);
+            let feed = async move {
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_millis(55)).await;
+                    *chunks.lock().unwrap() = Instant::now();
+                }
+            };
+            tokio::select! {
+                _ = feed => {}
+                _ = upload_stalled(&activity, idle) => anyhow::bail!("Active transfer was interrupted"),
+            }
+            tokio::time::timeout(Duration::from_secs(1), upload_stalled(&activity, idle)).await?;
+            Ok(())
+        })
+    }
 
     #[test]
     fn recognizes_v22_announcements_and_v21_replies() -> Result<()> {
