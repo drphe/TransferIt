@@ -738,10 +738,9 @@ impl Server {
                 }
             })
             .collect();
-        let certificate_ips =
-            config
-                .https
-                .then(|| if config.lan { lan_ipv4s() } else { Vec::new() });
+        let certificate_ips = config
+            .https
+            .then(|| if config.lan { lan_ipv4s() } else { Vec::new() });
         let (tls, local_authority) = if let Some(ips) = &certificate_ips {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let (cert, key, authority) =
