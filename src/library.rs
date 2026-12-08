@@ -457,6 +457,7 @@ pub fn landing<'a>(
             let kind = match kind {
                 ShareKind::Media => "Media",
                 ShareKind::Document => "Thư viện tài liệu",
+                ShareKind::Sync => "Sync",
             };
             let access = if readonly {
                 "Chỉ đọc"

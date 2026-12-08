@@ -2012,8 +2012,8 @@ impl App {
                 17.0,
             ));
             ui.label(lang.text(
-                "Thử lại bằng HTTP/2 và IP tự động khi Cloudflare hết địa chỉ khả dụng.",
-                "Retry with HTTP/2 and automatic IP selection when Cloudflare has no usable edge addresses.",
+                "Thêm thư mục Sync và tự phục hồi LocalSend khi kết nối mạng thay đổi.",
+                "Adds Sync folders and recovers LocalSend when the network changes.",
             ));
         });
     }
@@ -2049,8 +2049,8 @@ impl App {
                 });
             });
             ui.label(RichText::new(lang.text(
-                "Media · WebDAV thông thường     Document · Thư viện lưới và bảng trong trình duyệt",
-                "Media · Standard WebDAV     Document · Grid and table views in the browser"
+                "Media · WebDAV     Document · Thư viện tài liệu     Sync · Đồng bộ đọc/ghi qua LAN",
+                "Media · WebDAV     Document · Document library     Sync · Read/write sync over LAN"
             )).color(palette.muted));
             if self.config.folders.is_empty() {
                 ui.label(
@@ -2087,7 +2087,7 @@ impl App {
                 } else if !active {
                     lang.text("Chưa hoạt động", "Inactive share")
                 } else {
-                    if share.readonly {
+                    if share.is_readonly() {
                         lang.text("Chỉ đọc", "Read-only")
                     } else {
                         lang.text("Đọc và ghi", "Read/write")
@@ -2269,12 +2269,14 @@ impl App {
                                     indexes_changed = true;
                                     self.dirty = true;
                                 }
-                                self.dirty |= aligned_checkbox(
-                                    ui,
-                                    &mut share.readonly,
-                                    lang.text("Chỉ đọc", "Read-only"),
-                                )
-                                .changed();
+                                if share.kind != ShareKind::Sync {
+                                    self.dirty |= aligned_checkbox(
+                                        ui,
+                                        &mut share.readonly,
+                                        lang.text("Chỉ đọc", "Read-only"),
+                                    )
+                                    .changed();
+                                }
                                 if button(
                                     ui,
                                     Icon::Folder,
@@ -2837,6 +2839,7 @@ fn share_kind_label(kind: ShareKind) -> &'static str {
     match kind {
         ShareKind::Media => "Media",
         ShareKind::Document => "Document",
+        ShareKind::Sync => "Sync",
     }
 }
 
@@ -2848,7 +2851,7 @@ fn share_kind(ui: &mut Ui, id: impl std::hash::Hash, value: &mut ShareKind) -> b
             .width(100.0)
             .selected_text(share_kind_label(*value))
             .show_ui(ui, |ui| {
-                for kind in [ShareKind::Media, ShareKind::Document] {
+                for kind in [ShareKind::Media, ShareKind::Document, ShareKind::Sync] {
                     changed |= ui
                         .selectable_value(value, kind, share_kind_label(kind))
                         .pointer()

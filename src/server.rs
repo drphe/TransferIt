@@ -1,5 +1,6 @@
 mod cloudflare_limits;
 pub(crate) mod local_tls;
+mod sync_upload;
 mod traffic;
 
 use cloudflare_limits::{Denial, Limits};
@@ -87,6 +88,7 @@ struct Mounted {
     readonly: bool,
     kind: ShareKind,
     index: Option<Arc<Index>>,
+    sync_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Service {
@@ -155,7 +157,7 @@ impl SharedFolders {
             .read_buf_size(128 * 1024)
             .hide_symlinks(true)
             .autoindex(true);
-        if folder.readonly {
+        if folder.is_readonly() {
             builder = builder.methods(DavMethodSet::WEBDAV_RO);
         } else {
             builder = builder.locksystem(MemLs::new());
@@ -173,8 +175,9 @@ impl SharedFolders {
                 base,
                 prefix,
                 dav: builder.build_handler(),
-                readonly: folder.readonly,
+                readonly: folder.is_readonly(),
                 kind: folder.kind,
+                sync_writes: Arc::default(),
                 index: (folder.kind == ShareKind::Document)
                     .then(|| self.indexes.ensure(&folder.path)),
             },
@@ -258,6 +261,14 @@ fn checked_path(share: &Mounted, url: &str) -> Option<PathBuf> {
         let Component::Normal(part) = component else {
             return None;
         };
+        if share.kind == ShareKind::Sync
+            && part.to_str().is_some_and(|part| {
+                part.to_ascii_lowercase()
+                    .starts_with(sync_upload::STAGING_PREFIX)
+            })
+        {
+            return None;
+        }
         absolute.push(part);
         match fs::symlink_metadata(&absolute) {
             Ok(info) if is_link(&info) => return None,
@@ -471,6 +482,28 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             .into_response();
     }
     let url = request.uri().path();
+    if url == "/.tranferit-sync/" {
+        if scope != crate::screen::Scope::Lan {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if request.method() != "GET" {
+            return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response();
+        }
+        let folders: Vec<String> = state
+            .shares
+            .mounts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, share)| share.kind == ShareKind::Sync)
+            .map(|(name, _)| name.clone())
+            .collect();
+        return (
+            [(header::CACHE_CONTROL, "private, no-store")],
+            axum::Json(folders),
+        )
+            .into_response();
+    }
     if url == crate::library::SCRIPT_PATH && request.method() == "GET" {
         return crate::library::script();
     }
@@ -511,6 +544,18 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
     if source == share.base && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if share.kind == ShareKind::Sync && method == "PUT" {
+        return sync_upload::put(&share, source, request)
+            .await
+            .into_response();
+    }
+    let _sync_write = if share.kind == ShareKind::Sync
+        && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND")
+    {
+        Some(share.sync_writes.lock().await)
+    } else {
+        None
+    };
     let document = share.kind == ShareKind::Document && matches!(method, "GET" | "HEAD");
     if document && method == "GET" && source.is_dir() {
         let options = crate::library::Options::parse(request.uri().query().unwrap_or_default());

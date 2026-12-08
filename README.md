@@ -26,6 +26,8 @@ TranferIt xuất hiện trong LocalSend khi mở tab **Truyền tệp**. Để n
 
 Đánh dấu **Nhớ thiết bị** rồi bấm **Chấp nhận** để tự nhận tệp từ thiết bị đó trong các lần sau. TranferIt nhận diện thiết bị qua chứng chỉ TLS của LocalSend. Nếu thiết bị chưa xác minh được chứng chỉ hoặc đổi chứng chỉ, bạn xác nhận lần gửi theo cách thủ công. Khi đã có thiết bị được nhớ và thư mục lưu còn dùng được, LocalSend sẵn sàng ngay khi mở TranferIt. Vào **Cài đặt → Thiết bị LocalSend đã nhớ** để quên thiết bị.
 
+Nếu LocalSend báo lỗi UDP sau khi đổi mạng, TranferIt thử thiết lập lại socket và quét lại. Nếu đến bước gửi mới báo hết thời gian chờ TCP, mở LocalSend trên thiết bị nhận và kiểm tra hai thiết bị cùng Wi-Fi. **Nhập IP** giúp khi Wi-Fi chặn multicast, với điều kiện hai thiết bị vẫn truy cập được TCP cổng `53317` của nhau.
+
 Mã QR của mỗi hướng có hiệu lực 10 phút. Tạo mã mới chỉ thay mã của hướng đang dùng. Dừng hoặc khởi động lại máy chủ sẽ hủy cả hai mã.
 
 Số phiên bản nằm dưới logo. Tab **Thông tin** hiển thị các thay đổi mới nhất, tên tác giả BS. Nguyễn Văn Phê và số điện thoại 058258099.
@@ -46,6 +48,7 @@ Khi trang xem màn hình hoặc truyền tệp qua QR mất kết nối, trang �
 
 - **Media** giữ cách truy cập WebDAV thông thường, ví dụ để ứng dụng nhạc hoặc video mở dữ liệu. Thư mục đã lưu từ phiên bản trước mặc định thuộc kiểu này.
 - **Document** mở thư viện trong trình duyệt, với chế độ **Lưới** kiểu kệ sách hoặc **Bảng**, đường dẫn điều hướng và thư mục con. Thư viện ẩn các mục có tên bắt đầu bằng dấu chấm hoặc được Windows đánh dấu Hidden. PDF có thể mở trong trình xem của trình duyệt. Các định dạng như DOCX tải về để mở bằng ứng dụng phù hợp. Ứng dụng khách WebDAV vẫn có thể dùng cùng đường dẫn và tuân theo quyền **Chỉ đọc** của thư mục.
+- **Sync** bật đọc và ghi để đồng bộ với TranferIt trên iPhone qua mạng LAN. Chọn thư mục và chiều đồng bộ trong tab **Đồng bộ** trên iPhone. Máy chủ chỉ thay tệp sau khi nhận đủ dữ liệu và kiểm tra tệp hiện tại. [Tải TranferIt cho iPhone](https://github.com/drphe/miniWebDav/blob/seafile-ios/dist/TranferIt-unsigned.ipa)
 
 TranferIt tự lập chỉ mục nền khi thêm thư mục Document lần đầu. Tab **Thư mục chia sẻ** hiển thị tiến độ và cho phép tạm dừng, tiếp tục hoặc cập nhật chỉ mục. Chỉ mục được lưu trong thư mục dữ liệu của ứng dụng và giữ thông tin tên, kích thước, ngày tạo và ngày sửa. Sau khi thay đổi tệp, bấm **Cập nhật index** để tìm theo danh sách mới. Trong lúc cập nhật, tìm kiếm dùng bản chỉ mục đã hoàn thành gần nhất.
 

@@ -33,6 +33,9 @@ impl Multicast {
         if self.interfaces == interfaces && self.receiver.is_some() && !self.senders.is_empty() {
             return;
         }
+        if self.interfaces != interfaces {
+            state.peers.lock().unwrap().clear();
+        }
         self.receiver = None;
         self.senders.clear();
         let mut addresses = state.interfaces.lock().unwrap();
@@ -80,14 +83,16 @@ fn interfaces() -> Vec<Ipv4Addr> {
     // Include Wi-Fi even when a VPN or Ethernet owns the default route.
     let mut addresses = BTreeSet::new();
     for interface in if_addrs::get_if_addrs().unwrap_or_default() {
-        if !matches!(
-            interface.oper_status,
-            IfOperStatus::Up | IfOperStatus::Unknown
-        ) {
+        if interface.is_p2p()
+            || !matches!(
+                interface.oper_status,
+                IfOperStatus::Up | IfOperStatus::Unknown
+            )
+        {
             continue;
         }
         if let IfAddr::V4(address) = interface.addr {
-            if !address.ip.is_loopback() && !address.ip.is_unspecified() {
+            if lan_address(address.ip.into()) && !address.ip.is_loopback() {
                 addresses.insert(address.ip);
             }
         }
@@ -138,7 +143,9 @@ fn sender(ip: Ipv4Addr) -> io::Result<UdpSocket> {
 
 pub(super) async fn run(state: Arc<Shared>) {
     let mut multicast = Multicast::default();
-    let mut timer = tokio::time::interval(Duration::from_secs(10));
+    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_socket_error = None::<std::time::Instant>;
     let budget = Arc::new(tokio::sync::Semaphore::new(12));
     let (legacy_reply, mut replies) = tokio::sync::mpsc::channel(12);
     let mut buffer = [0u8; 4096];
@@ -158,8 +165,12 @@ pub(super) async fn run(state: Arc<Shared>) {
                 let (length, addr) = match result {
                     Ok(packet) => packet,
                     Err(error) => {
-                        state.log.add(format_args!("LocalSend · UDP {PORT}: {error}"));
+                        if last_socket_error.is_none_or(|last| last.elapsed() >= Duration::from_secs(30)) {
+                            state.log.add(format_args!("LocalSend · UDP {PORT}: {error}"));
+                            last_socket_error = Some(std::time::Instant::now());
+                        }
                         multicast.receiver = None;
+                        timer.reset_after(Duration::from_secs(1));
                         continue;
                     }
                 };

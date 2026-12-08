@@ -385,7 +385,23 @@ impl LocalSend {
     ) -> JoinHandle<Result<usize>> {
         let info = self.shared.info.clone();
         let identity = self.shared.identity.clone();
-        runtime.spawn(send_files(peer, info, identity, files, pin, lang))
+        let shared = self.shared.clone();
+        runtime.spawn(async move {
+            let result = send_files(peer.clone(), info, identity, files, pin, lang).await;
+            if result.as_ref().err().and_then(|e| e.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_connect) {
+                let mut peers = shared.peers.lock().unwrap();
+                if peers.get(&peer.addr).is_some_and(|saved| saved.same_device(&peer) && saved.seen <= peer.seen) {
+                    peers.remove(&peer.addr);
+                }
+                shared.refresh.notify_one();
+                return result.with_context(|| format!("{} ({})", lang.text(
+                    "Không kết nối được LocalSend. Hãy mở LocalSend trên thiết bị nhận cùng Wi-Fi, rồi quét lại",
+                    "Could not reach LocalSend. Open LocalSend on the receiver on the same Wi-Fi and rescan",
+                ), peer.addr));
+            }
+            result
+        })
     }
 }
 

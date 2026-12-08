@@ -94,6 +94,7 @@ pub enum ShareKind {
     #[default]
     Media,
     Document,
+    Sync,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -104,6 +105,12 @@ pub struct Share {
     pub readonly: bool,
     pub kind: ShareKind,
     pub paused: bool,
+}
+
+impl Share {
+    pub fn is_readonly(&self) -> bool {
+        self.kind != ShareKind::Sync && self.readonly
+    }
 }
 
 impl Default for Share {
