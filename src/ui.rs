@@ -1334,6 +1334,22 @@ impl App {
         {
             self.set_remote_sharing();
         }
+        if aligned_checkbox(
+            ui,
+            &mut self.config.cloudflare_sync,
+            lang.text(
+                "Cho phép đồng bộ Sync qua Cloudflare",
+                "Allow Sync over Cloudflare",
+            ),
+        )
+        .changed()
+        {
+            if let Some(server) = &self.server {
+                server.set_cloudflare_sync(self.config.cloudflare_sync);
+            }
+            self.dirty = true;
+            self.save();
+        }
         if button(
             ui,
             Icon::Settings,

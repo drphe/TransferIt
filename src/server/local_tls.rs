@@ -136,6 +136,7 @@ mod tests {
         let runtime = Runtime::new()?;
         let setup = setup::Listener::start(
             Ipv4Addr::LOCALHOST,
+            0,
             PublicAuthority::new(initial.certificate.clone()),
             &runtime,
         )?;

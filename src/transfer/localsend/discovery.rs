@@ -4,7 +4,7 @@ use if_addrs::{IfAddr, IfOperStatus};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::pending,
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -16,6 +16,39 @@ use tokio::net::UdpSocket;
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const TARGET: SocketAddrV4 = SocketAddrV4::new(GROUP, PORT);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(3);
+const IPHONE_RECEIVER: &str = "_tranferit-recv._tcp.local.";
+
+struct PhoneDiscovery {
+    daemon: mdns_sd::ServiceDaemon,
+    events: mdns_sd::Receiver<mdns_sd::ServiceEvent>,
+    addresses: BTreeMap<String, Vec<SocketAddr>>,
+}
+
+impl PhoneDiscovery {
+    fn start() -> Result<Self> {
+        let daemon = mdns_sd::ServiceDaemon::new()?;
+        let events = daemon.browse(IPHONE_RECEIVER)?;
+        Ok(Self {
+            daemon,
+            events,
+            addresses: BTreeMap::new(),
+        })
+    }
+
+    async fn receive(phone: &Option<Self>) -> Option<mdns_sd::ServiceEvent> {
+        match phone {
+            Some(phone) => phone.events.recv_async().await.ok(),
+            None => pending().await,
+        }
+    }
+}
+
+impl Drop for PhoneDiscovery {
+    fn drop(&mut self) {
+        let _ = self.daemon.stop_browse(IPHONE_RECEIVER);
+        let _ = self.daemon.shutdown();
+    }
+}
 
 #[derive(Default)]
 struct Multicast {
@@ -149,6 +182,7 @@ pub(super) async fn run(state: Arc<Shared>) {
     let budget = Arc::new(tokio::sync::Semaphore::new(12));
     let (legacy_reply, mut replies) = tokio::sync::mpsc::channel(12);
     let mut buffer = [0u8; 4096];
+    let mut phone = PhoneDiscovery::start().ok();
     loop {
         tokio::select! {
             _ = timer.tick() => {
@@ -159,8 +193,35 @@ pub(super) async fn run(state: Arc<Shared>) {
                 multicast.receiver = None;
                 multicast.refresh(&state);
                 multicast.announce(&state.info, true).await;
+                if let Some(discovery) = &phone {
+                    for addr in discovery.addresses.values().flatten().copied().take(16) {
+                        probe_phone(&state, addr, &budget);
+                    }
+                }
             }
             Some(()) = replies.recv() => multicast.announce(&state.info, false).await,
+            event = PhoneDiscovery::receive(&phone) => match event {
+                Some(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                    let Some(discovery) = &mut phone else { continue; };
+                    if discovery.addresses.len() >= 64 && !discovery.addresses.contains_key(info.get_fullname()) {
+                        continue;
+                    }
+                    let addresses: Vec<_> = info.get_addresses_v4().into_iter().take(4)
+                        .map(|ip| SocketAddr::new(ip.into(), info.get_port()))
+                        .filter(|addr| lan_address(addr.ip()) && !addr.ip().is_loopback() && addr.port() != 0)
+                        .collect();
+                    for addr in addresses.iter().copied() { probe_phone(&state, addr, &budget); }
+                    discovery.addresses.insert(info.get_fullname().to_owned(), addresses);
+                }
+                Some(mdns_sd::ServiceEvent::ServiceRemoved(_, name)) => {
+                    if let Some(addresses) = phone.as_mut().and_then(|item| item.addresses.remove(&name)) {
+                        let mut peers = state.peers.lock().unwrap();
+                        for addr in addresses { peers.remove(&addr); }
+                    }
+                }
+                None => phone = None,
+                _ => {}
+            },
             result = multicast.receive(&mut buffer) => {
                 let (length, addr) = match result {
                     Ok(packet) => packet,
@@ -196,6 +257,17 @@ pub(super) async fn run(state: Arc<Shared>) {
             }
         }
     }
+}
+
+fn probe_phone(state: &Arc<Shared>, address: SocketAddr, budget: &Arc<tokio::sync::Semaphore>) {
+    let Ok(permit) = budget.clone().try_acquire_owned() else {
+        return;
+    };
+    let state = state.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let _ = register_address(&state, address, "http").await;
+    });
 }
 
 async fn dial(state: &Shared, peer: &Peer) -> Result<()> {

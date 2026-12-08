@@ -24,7 +24,11 @@ use std::{
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -99,6 +103,7 @@ struct Service {
     transfers: crate::transfer::Transfers,
     screens: crate::screen::Shares,
     local_authority: Option<local_tls::setup::PublicAuthority>,
+    remote_sync: AtomicBool,
 }
 
 fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -120,10 +125,12 @@ struct SharedFolders {
     indexes: Catalog,
 }
 
-const SYNC_FOLDERS: [&str; 2] = ["Document", "Media"];
+const SYNC_DOCUMENTS: &str = "Document";
+const SYNC_CAMERA: &str = "Camera Upload";
 
 pub fn prepare_sync_folder(base: &Path) -> Result<()> {
-    for name in SYNC_FOLDERS {
+    {
+        let name = SYNC_DOCUMENTS;
         let path = base.join(name);
         match fs::create_dir(&path) {
             Ok(()) => {}
@@ -147,11 +154,7 @@ fn is_sync_root(share: &Mounted, path: &Path) -> bool {
         && path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                SYNC_FOLDERS
-                    .iter()
-                    .any(|folder| name.eq_ignore_ascii_case(folder))
-            })
+            .is_some_and(|name| name.eq_ignore_ascii_case(SYNC_DOCUMENTS))
 }
 
 impl SharedFolders {
@@ -420,7 +423,8 @@ async fn serve_cloudflare(
         } else if !matches!(
             request.method().as_str(),
             "GET" | "HEAD" | "OPTIONS" | "PROPFIND"
-        ) {
+        ) && !remote_sync_write(&state, &request)
+        {
             (
                 StatusCode::METHOD_NOT_ALLOWED,
                 [(header::ALLOW, "GET, HEAD, OPTIONS, PROPFIND")],
@@ -439,6 +443,36 @@ async fn serve_cloudflare(
         }),
     );
     permit.hold_while_sending(response)
+}
+
+fn remote_sync_write(state: &Service, request: &Request) -> bool {
+    if !state.remote_sync.load(Ordering::Relaxed)
+        || !matches!(request.method().as_str(), "PUT" | "MKCOL")
+    {
+        return false;
+    }
+    let url = request.uri().path();
+    let Some((name, _)) = url.trim_start_matches('/').split_once('/') else {
+        return false;
+    };
+    let shares = state.shares.mounts.lock().unwrap();
+    let Some(share) = shares
+        .get(name)
+        .filter(|share| share.kind == ShareKind::Sync)
+    else {
+        return false;
+    };
+    let Some(path) = checked_path(share, url) else {
+        return false;
+    };
+    if path == share.base.join(SYNC_CAMERA) {
+        request.method() == "MKCOL"
+    } else {
+        [SYNC_DOCUMENTS, SYNC_CAMERA].iter().any(|folder| {
+            let root = share.base.join(folder);
+            path != root && path.starts_with(root)
+        })
+    }
 }
 
 async fn logged_response(
@@ -542,7 +576,7 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             .into_response();
     }
     if url == "/.tranferit-sync/" {
-        if scope != crate::screen::Scope::Lan {
+        if scope != crate::screen::Scope::Lan && !state.remote_sync.load(Ordering::Relaxed) {
             return StatusCode::NOT_FOUND.into_response();
         }
         if request.method() != "GET" {
@@ -896,22 +930,20 @@ impl Server {
             .autoindex(true)
             .methods(DavMethodSet::WEBDAV_RO)
             .build_handler();
-        let certificate_setup =
-            local_authority
-                .as_ref()
-                .and_then(|authority| {
-                    match local_tls::setup::Listener::start(ip, authority.clone(), runtime) {
-                        Ok(setup) => Some(setup),
-                        Err(error) => {
-                            let message = lang.text(
-                                "Không mở được trang cài chứng chỉ",
-                                "Could not start the certificate setup page",
-                            );
-                            log.add(format_args!("{message}: {error}"));
-                            None
-                        }
-                    }
-                });
+        let certificate_setup = local_authority.as_ref().and_then(|authority| {
+            let setup_port = port.checked_add(1).unwrap_or(port - 1);
+            match local_tls::setup::Listener::start(ip, setup_port, authority.clone(), runtime) {
+                Ok(setup) => Some(setup),
+                Err(error) => {
+                    let message = lang.text(
+                        "Không mở được trang cài chứng chỉ",
+                        "Could not start the certificate setup page",
+                    );
+                    log.add(format_args!("{message}: {error}"));
+                    None
+                }
+            }
+        });
         let transfers = crate::transfer::Transfers::new(received);
         let screens = crate::screen::Shares::default();
         let state = Arc::new(Service {
@@ -922,6 +954,7 @@ impl Server {
             log: log.clone(),
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
             local_authority,
+            remote_sync: AtomicBool::new(config.cloudflare_sync),
         });
         let router = Router::new().fallback(serve).with_state(state.clone());
         let handle = Handle::new();
@@ -1033,6 +1066,10 @@ impl Server {
 
     pub fn traffic_totals(&self) -> TrafficTotals {
         self.traffic.totals()
+    }
+
+    pub fn set_cloudflare_sync(&self, enabled: bool) {
+        self.service.remote_sync.store(enabled, Ordering::Relaxed);
     }
 
     pub fn certificate_setup(&self) -> Option<(Option<u16>, &str)> {
@@ -1283,12 +1320,20 @@ mod tests {
             port,
             user: "guest".into(),
             password: "test".into(),
-            folders: vec![Share {
-                name: "media".into(),
-                path: files.path().into(),
-                readonly: false,
-                ..Share::default()
-            }],
+            folders: vec![
+                Share {
+                    name: "media".into(),
+                    path: files.path().into(),
+                    readonly: false,
+                    ..Share::default()
+                },
+                Share {
+                    name: "sync".into(),
+                    path: files.path().into(),
+                    kind: ShareKind::Sync,
+                    ..Share::default()
+                },
+            ],
             ..Config::default()
         };
         let server = Server::start(&config, &runtime, Log::default(), None, Default::default())?;
@@ -1350,6 +1395,62 @@ mod tests {
                     404
                 );
             }
+            let sync_list = format!("http://{}/.tranferit-sync/", origin.addr);
+            let upload = format!("http://{}/sync/Document/new.txt", origin.addr);
+            let credentials =
+                |request: reqwest::RequestBuilder| request.basic_auth("guest", Some("test"));
+            assert_eq!(
+                credentials(client.get(&sync_list)).send().await?.status(),
+                404
+            );
+            assert_eq!(
+                credentials(client.put(&upload))
+                    .body("abc")
+                    .send()
+                    .await?
+                    .status(),
+                405
+            );
+            server.set_cloudflare_sync(true);
+            assert_eq!(client.get(&sync_list).send().await?.status(), 401);
+            assert_eq!(
+                credentials(client.get(sync_list))
+                    .send()
+                    .await?
+                    .text()
+                    .await?,
+                "[\"sync\"]"
+            );
+            assert_eq!(client.put(&upload).body("abc").send().await?.status(), 401);
+            assert_eq!(
+                credentials(client.put(&upload))
+                    .body("abc")
+                    .send()
+                    .await?
+                    .status(),
+                201
+            );
+            assert_eq!(
+                credentials(client.delete(upload)).send().await?.status(),
+                405
+            );
+            assert_eq!(
+                credentials(client.put(&url))
+                    .body("bad")
+                    .send()
+                    .await?
+                    .status(),
+                405
+            );
+            let camera = format!("http://{}/sync/Camera%20Upload/", origin.addr);
+            let mkcol = reqwest::Method::from_bytes(b"MKCOL")?;
+            assert_eq!(
+                credentials(client.request(mkcol, camera))
+                    .send()
+                    .await?
+                    .status(),
+                201
+            );
             assert_eq!(fs::read(files.path().join("test audio.wav"))?, audio);
             Ok(())
         })

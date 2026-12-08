@@ -149,10 +149,12 @@ pub(in crate::server) struct Listener {
 impl Listener {
     pub(in crate::server) fn start(
         ip: Ipv4Addr,
+        preferred_port: u16,
         authority: PublicAuthority,
         runtime: &Runtime,
     ) -> Result<Self> {
-        let socket = TcpListener::bind((ip, 0))?;
+        let socket =
+            TcpListener::bind((ip, preferred_port)).or_else(|_| TcpListener::bind((ip, 0)))?;
         let addr = socket.local_addr()?;
         socket.set_nonblocking(true)?;
         let handle = Handle::new();
