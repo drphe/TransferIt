@@ -143,33 +143,16 @@ enum FolderSync {
     }
 
     static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    static let inbox = documents.appendingPathComponent("Document", isDirectory: true)
-    private static let inboxOwner = "syncInboxOwner"
 
     static func prepareInbox() throws {
         let files = FileManager.default
         try files.createDirectory(at: documents, withIntermediateDirectories: true)
         reveal(documents)
-        defer { reveal(inbox) }
-        let legacy = documents.appendingPathComponent("TranferIt", isDirectory: true)
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-        let info = try? legacy.resourceValues(forKeys: keys)
-        if info?.isDirectory == true && info?.isSymbolicLink != true {
-            if !files.fileExists(atPath: inbox.path) {
-                try files.moveItem(at: legacy, to: inbox)
-                return
-            }
-            try localDirectory(inbox)
-            let entries = try files.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil)
-            let existing = try files.contentsOfDirectory(atPath: inbox.path)
-            let names = Set(existing.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
-            for item in entries where !names.contains(item.lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()) {
-                let target = inbox.appendingPathComponent(item.lastPathComponent)
-                try files.moveItem(at: item, to: target)
-            }
-            if try files.contentsOfDirectory(atPath: legacy.path).isEmpty { try files.removeItem(at: legacy) }
+        let strayDoc = documents.appendingPathComponent("Document", isDirectory: true)
+        if files.fileExists(atPath: strayDoc.path),
+           (try? files.contentsOfDirectory(atPath: strayDoc.path).isEmpty) == true {
+            try? files.removeItem(at: strayDoc)
         }
-        try localDirectory(inbox)
     }
 
     private static func reveal(_ directory: URL) {
@@ -179,19 +162,11 @@ enum FolderSync {
         try? directory.setResourceValues(values)
     }
 
-    private static func usesPrimaryInbox(_ account: Account, _ share: String) -> Bool {
-        let owner = UserDefaults.standard.string(forKey: inboxOwner)
-        if owner == nil { return true }
-        if !share.isEmpty { return owner == account.id + "/" + share }
-        return owner?.hasPrefix(account.id + "/") == true
-    }
-
     static func syncRoot(_ account: Account) -> URL {
         documents.appendingPathComponent("Sync-" + String(account.id.prefix(8)), isDirectory: true)
     }
 
     static func localFolder(_ account: Account, _ share: String) -> URL {
-        if usesPrimaryInbox(account, share) { return inbox }
         let root = syncRoot(account)
         let target = root.appendingPathComponent("Document", isDirectory: true)
         if !share.isEmpty {
@@ -210,24 +185,20 @@ enum FolderSync {
     }
 
     static func downloadFolder(for account: Account?, share: String = "") -> URL {
-        guard let account, !usesPrimaryInbox(account, share) else {
+        guard let account else {
             return documents.appendingPathComponent("Download", isDirectory: true)
         }
         return syncRoot(account).appendingPathComponent("Download", isDirectory: true)
     }
 
     static func prepareServerFolders(for account: Account, share: String) {
-        let files = FileManager.default
         let doc = localFolder(account, share)
         let dl = downloadFolder(for: account, share: share)
         try? localDirectory(doc)
         try? localDirectory(dl)
-        if !usesPrimaryInbox(account, share) {
-            reveal(syncRoot(account))
-        }
+        reveal(syncRoot(account))
         reveal(doc)
         reveal(dl)
-        _ = files
     }
 
     static func displayPath(_ url: URL) -> String {
@@ -249,9 +220,6 @@ enum FolderSync {
         let localRoot = localFolder(dav.account, name)
         prepareServerFolders(for: dav.account, share: name)
         try localDirectory(localRoot)
-        if UserDefaults.standard.string(forKey: inboxOwner) == nil {
-            UserDefaults.standard.set(dav.account.id + "/" + name, forKey: inboxOwner)
-        }
         let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Sync", isDirectory: true)
             .appendingPathComponent(dav.account.id, isDirectory: true)
