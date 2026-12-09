@@ -500,7 +500,7 @@ final class DAV {
 
     func upload(_ file: URL, to url: URL, etag: String? = nil, replace: Bool = false, timeout: TimeInterval? = nil) async throws -> String? {
         var upload = request(url, "PUT")
-        if let timeout { upload.timeoutInterval = timeout }
+        upload.timeoutInterval = timeout ?? 180
         upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if let strong = Self.strongETag(etag) {
             upload.setValue(strong, forHTTPHeaderField: "If-Match")

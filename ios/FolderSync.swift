@@ -454,7 +454,8 @@ enum FolderSync {
     }
 
     private static func strongETag(_ value: String) -> String? {
-        value.hasPrefix("\"") && value.hasSuffix("\"") ? value : nil
+        let trimmed = value.hasPrefix("W/") ? String(value.dropFirst(2)) : value
+        return trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") && trimmed.count >= 2 ? trimmed : nil
     }
 
     private static func hash(_ url: URL) throws -> String {

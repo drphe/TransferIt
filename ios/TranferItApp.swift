@@ -58,7 +58,7 @@ struct TranferItApp: App {
             .task(id: model.automaticTask(when: phase)) {
                 guard model.automaticTask(when: phase) != nil else { return }
                 while !Task.isCancelled {
-                    await model.sync(folders: model.settings.automatic, camera: model.settings.cameraAuto == true)
+                    model.triggerSync(folders: model.settings.automatic, camera: model.settings.cameraAuto == true)
                     do { try await Task.sleep(nanoseconds: 60_000_000_000) }
                     catch { return }
                 }
@@ -85,6 +85,7 @@ final class AppModel: ObservableObject {
     @Published private var deferredRequest: SyncRequest?
     private var yieldedJob: UUID?
     private var previews = Set<UUID>()
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private struct SyncRequest {
         let accountID: String
@@ -231,6 +232,17 @@ final class AppModel: ObservableObject {
         resumeAfterPreview()
     }
 
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+    }
+
+    func triggerSync(folders: Bool, camera: Bool) {
+        guard !syncing else { return }
+        Task { await sync(folders: folders, camera: camera) }
+    }
+
     func sync(folders: Bool, camera: Bool, background: Bool = false) async {
         guard !syncing, let account, !settings.share.isEmpty, !Task.isCancelled, folders || camera else { return }
         let request = SyncRequest(accountID: account.id, settings: settings, folders: folders, camera: camera)
@@ -248,7 +260,22 @@ final class AppModel: ObservableObject {
         total = nil
         let id = UUID()
         jobID = id
-        defer { finishSync(id) }
+        if !background {
+            endBackgroundTaskIfNeeded()
+            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TranferItSync") { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.jobID == id else { return }
+                    self.deferredRequest = request
+                    self.yieldedJob = id
+                    self.job?.cancel()
+                    self.endBackgroundTaskIfNeeded()
+                }
+            }
+        }
+        defer {
+            endBackgroundTaskIfNeeded()
+            finishSync(id)
+        }
         let progress: FolderSync.Progress = { [weak self] label, done, total in
             await self?.updateProgress(id, label, done, total)
         }
@@ -286,6 +313,7 @@ final class AppModel: ObservableObject {
         guard locked, !authenticating else { return }
         await authenticate {
             self.locked = false
+            self.resumeAfterPreview()
         }
     }
 

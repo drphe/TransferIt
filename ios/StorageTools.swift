@@ -145,7 +145,7 @@ enum CameraUpload {
                     // PhotoKit needs network access to export iCloud originals, even on Wi-Fi.
                     try await export(resource, to: local)
                     try Task.checkCancellation()
-                    _ = try await dav.upload(local, to: destination.appendingPathComponent(fileName), timeout: 120)
+                    _ = try await dav.upload(local, to: destination.appendingPathComponent(fileName), timeout: 180)
                     remoteNames.insert(fileName)
                     report.uploaded += 1
                 }
