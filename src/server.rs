@@ -415,16 +415,6 @@ async fn serve_cloudflare(
     let mut response =
         if path.starts_with(crate::transfer::PREFIX) || path == crate::transfer::SCRIPT {
             StatusCode::NOT_FOUND.into_response()
-        } else if !matches!(
-            request.method().as_str(),
-            "GET" | "HEAD" | "OPTIONS" | "PROPFIND"
-        ) && !remote_sync_write(&state, &request)
-        {
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                [(header::ALLOW, "GET, HEAD, OPTIONS, PROPFIND")],
-            )
-                .into_response()
         } else {
             logged_response(&state, client, crate::screen::Scope::Internet, request).await
         };
@@ -438,34 +428,6 @@ async fn serve_cloudflare(
         }),
     );
     permit.hold_while_sending(response)
-}
-
-fn remote_sync_write(state: &Service, request: &Request) -> bool {
-    if !matches!(request.method().as_str(), "PUT" | "MKCOL") {
-        return false;
-    }
-    let url = request.uri().path();
-    let Some((name, _)) = url.trim_start_matches('/').split_once('/') else {
-        return false;
-    };
-    let shares = state.shares.mounts.lock().unwrap();
-    let Some(share) = shares
-        .get(name)
-        .filter(|share| share.kind == ShareKind::Sync)
-    else {
-        return false;
-    };
-    let Some(path) = checked_path(share, url) else {
-        return false;
-    };
-    if path == share.base.join(SYNC_CAMERA) {
-        request.method() == "MKCOL"
-    } else {
-        [SYNC_DOCUMENTS, SYNC_CAMERA].iter().any(|folder| {
-            let root = share.base.join(folder);
-            path != root && path.starts_with(root)
-        })
-    }
 }
 
 async fn logged_response(
@@ -559,7 +521,7 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             .map(|(name, share)| ShareInfo {
                 name,
                 kind: share.kind,
-                writable: scope == crate::screen::Scope::Lan && !share.readonly,
+                writable: !share.readonly,
             })
             .collect();
         return (
@@ -1309,7 +1271,7 @@ mod tests {
                 Share {
                     name: "media".into(),
                     path: files.path().into(),
-                    readonly: false,
+                    readonly: true,
                     ..Share::default()
                 },
                 Share {
