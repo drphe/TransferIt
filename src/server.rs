@@ -496,8 +496,8 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
     {
         return crate::library::script();
     }
-    if let Some(rest) = path.strip_prefix("/share/") {
-        return handle_public_share(state, rest, request).await;
+    if let Some(rest) = path.strip_prefix("/share/").map(str::to_owned) {
+        return handle_public_share(state, &rest, request).await;
     }
     let authenticated = request
         .headers()
@@ -1176,6 +1176,7 @@ impl Server {
             log: log.clone(),
             credentials: format!("{}:{}", config.user, config.password).into_bytes(),
             local_authority,
+            share_links: share_links::Store::default(),
         });
         let router = Router::new().fallback(serve).with_state(state.clone());
         let handle = Handle::new();
