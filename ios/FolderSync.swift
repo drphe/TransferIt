@@ -268,6 +268,7 @@ enum FolderSync {
         let local = try scanLocal(localRoot)
         let remote = try await scanRemote(dav, remoteRoot)
         let paths = Set(local.keys).union(remote.keys).sorted()
+        let resetLocal = local.isEmpty && !remote.isEmpty
         let collisions = Dictionary(grouping: paths) { $0.precomposedStringWithCanonicalMapping.lowercased() }
             .values.filter { $0.count > 1 }.flatMap { $0 }
         var blocked = Set(collisions)
@@ -297,8 +298,9 @@ enum FolderSync {
             }
             if phone?.directory == true || pc?.directory == true {
                 if phone == nil || pc == nil {
-                    // A removed folder stays absent on that device, and its survivor stays intact.
-                    if baseline?.etag == "" {
+                    let hasRemoteChildren = pc != nil && remote.keys.contains { $0.hasPrefix(path + "/") }
+                    // A removed folder stays absent on that device, unless it is a fresh local root or has new server items to receive.
+                    if baseline?.etag == "" && !resetLocal && !(direction.receives && hasRemoteChildren) {
                         blocked.insert(path)
                         continue
                     }
@@ -314,7 +316,10 @@ enum FolderSync {
                 try ledger.record(path, Version(digest: "", etag: ""))
                 continue
             }
-            if baseline != nil && (phone == nil || pc == nil) { continue }
+            if baseline != nil && !resetLocal {
+                if pc == nil { continue }
+                if phone == nil && direction != .download { continue }
+            }
             let localStamp = try phone.map { try FileStamp.read($0.url) }
             let remoteTag = pc?.etag.flatMap(strongETag)
             if let baseline, let localStamp, let remoteTag,

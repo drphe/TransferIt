@@ -789,7 +789,7 @@ struct LibraryView: View {
         let url: URL
     }
 
-    private var effectiveShare: SharedFolder? { share ?? resolvedShare }
+    private var effectiveShare: SharedFolder? { resolvedShare ?? share }
     private var browsableItems: [DAVEntry] { showHidden ? items : items.filter { !$0.name.hasPrefix(".") } }
 
     private var visibleItems: [DAVEntry] {
