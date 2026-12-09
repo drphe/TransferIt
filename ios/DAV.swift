@@ -472,11 +472,20 @@ final class DAV {
         }
     }
 
-    func upload(_ file: URL, to url: URL, etag: String? = nil, timeout: TimeInterval? = nil) async throws -> String? {
+    static func strongETag(_ etag: String?) -> String? {
+        guard let etag, etag.hasPrefix("\""), etag.hasSuffix("\""), etag.count >= 2 else { return nil }
+        return etag
+    }
+
+    func upload(_ file: URL, to url: URL, etag: String? = nil, replace: Bool = false, timeout: TimeInterval? = nil) async throws -> String? {
         var upload = request(url, "PUT")
         if let timeout { upload.timeoutInterval = timeout }
         upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        upload.setValue(etag ?? "*", forHTTPHeaderField: etag == nil ? "If-None-Match" : "If-Match")
+        if let strong = Self.strongETag(etag) {
+            upload.setValue(strong, forHTTPHeaderField: "If-Match")
+        } else if !replace {
+            upload.setValue("*", forHTTPHeaderField: "If-None-Match")
+        }
         let (_, response) = try await session.upload(for: upload, fromFile: file)
         return try checked(response).value(forHTTPHeaderField: "ETag")
     }
@@ -488,18 +497,34 @@ final class DAV {
 
     func remove(_ item: DAVEntry) async throws {
         var operation = request(item.url, "DELETE")
-        if let tag = item.etag { operation.setValue(tag, forHTTPHeaderField: "If-Match") }
+        if let tag = Self.strongETag(item.etag) { operation.setValue(tag, forHTTPHeaderField: "If-Match") }
         let (_, response) = try await session.data(for: operation)
         _ = try checked(response)
     }
 
     func move(_ item: DAVEntry, to target: URL) async throws {
-        var operation = request(item.url, "MOVE")
-        operation.setValue(target.absoluteString, forHTTPHeaderField: "Destination")
-        operation.setValue("F", forHTTPHeaderField: "Overwrite")
-        if let tag = item.etag { operation.setValue(tag, forHTTPHeaderField: "If-Match") }
-        let (_, response) = try await session.data(for: operation)
-        _ = try checked(response)
+        func sendMove(destination: String) async throws -> HTTPURLResponse? {
+            var operation = request(item.url, "MOVE")
+            operation.setValue(destination, forHTTPHeaderField: "Destination")
+            operation.setValue("F", forHTTPHeaderField: "Overwrite")
+            if let tag = Self.strongETag(item.etag) { operation.setValue(tag, forHTTPHeaderField: "If-Match") }
+            let (_, response) = try await session.data(for: operation)
+            return response as? HTTPURLResponse
+        }
+        let first = try await sendMove(destination: target.absoluteString)
+        if let first, [400, 403, 502].contains(first.statusCode),
+           let path = URLComponents(url: target, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+           !path.isEmpty, path != target.absoluteString {
+            if let retry = try await sendMove(destination: path) {
+                _ = try checked(retry)
+                return
+            }
+        }
+        if let first {
+            _ = try checked(first)
+        } else {
+            throw failure(tr("Phản hồi máy chủ không hợp lệ."))
+        }
     }
 
     func directorySize(_ root: URL) async throws -> Int64 {

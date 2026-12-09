@@ -115,7 +115,7 @@ private struct ScreenPlayback: View {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle")
                     Text(error.message).multilineTextAlignment(.center)
-                    if error.needsCertificate {
+                    if error.needsCertificate || (link.host.scheme == "https" && LocalCertificate.savedAnchors(for: link.host, accounts: accounts).isEmpty) {
                         Button { settingUpCertificate = true } label: {
                             Label("Cài đặt cert", systemImage: "checkmark.shield")
                         }
@@ -393,19 +393,32 @@ private struct ScreenWebView: UIViewRepresentable {
             reportNavigationError(error)
         }
 
+        private func isCertificateError(_ problem: NSError) -> Bool {
+            if problem.domain == NSURLErrorDomain {
+                switch problem.code {
+                case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
+                     NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateNotYetValid,
+                     NSURLErrorSecureConnectionFailed, NSURLErrorClientCertificateRejected:
+                    return true
+                default: break
+                }
+            }
+            if let streamDomain = problem.userInfo["_kCFStreamErrorDomainKey"] as? Int, streamDomain == 3 {
+                return true
+            }
+            if let underlying = problem.userInfo[NSUnderlyingErrorKey] as? NSError {
+                return isCertificateError(underlying)
+            }
+            return false
+        }
+
         private func reportNavigationError(_ error: Error) {
             guard !trustRejected else { return }
             let problem = error as NSError
-            if problem.domain == NSURLErrorDomain {
-                switch problem.code {
-                case NSURLErrorCancelled: return
-                case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
-                     NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateNotYetValid,
-                     NSURLErrorSecureConnectionFailed:
-                    view.failed(.certificate)
-                    return
-                default: break
-                }
+            if problem.domain == NSURLErrorDomain, problem.code == NSURLErrorCancelled { return }
+            if isCertificateError(problem) {
+                view.failed(.certificate)
+                return
             }
             view.failed(ScreenFailure(message: connectionMessage(error)))
         }

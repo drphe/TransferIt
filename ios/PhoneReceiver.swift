@@ -55,9 +55,10 @@ final class PhoneReceiver: ObservableObject {
     private let queue = DispatchQueue(label: "app.tranferit.receiver", qos: .utility)
     private let fingerprint = UUID().uuidString
 
-    static let downloads = FolderSync.documents.appendingPathComponent("Download", isDirectory: true)
+    @Published var downloadDirectory = FolderSync.downloadFolder(for: nil)
 
-    func start() {
+    func start(savingTo directory: URL? = nil) {
+        if let directory { downloadDirectory = directory }
         guard listener == nil else { return }
         do {
             let params = NWParameters.tcp
@@ -291,7 +292,7 @@ private final class PhoneHTTP {
 
     private func save(_ offer: PhoneReceiver.FileOffer, progress: (Int64) async -> Void) async throws {
         let files = FileManager.default
-        let directory = await PhoneReceiver.downloads
+        let directory = await receiver.downloadDirectory
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent("." + UUID().uuidString)
         guard files.createFile(atPath: temporary.path, contents: nil) else { throw failure(tr("Không ghi được tệp.")) }

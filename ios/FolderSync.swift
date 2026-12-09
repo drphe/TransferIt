@@ -179,13 +179,59 @@ enum FolderSync {
         try? directory.setResourceValues(values)
     }
 
-    static func localFolder(_ account: Account, _ share: String) -> URL {
-        let key = account.id + "/" + share
+    private static func usesPrimaryInbox(_ account: Account, _ share: String) -> Bool {
         let owner = UserDefaults.standard.string(forKey: inboxOwner)
-        if owner == nil || owner == key { return inbox }
-        return documents.appendingPathComponent("Sync-" + String(account.id.prefix(8)), isDirectory: true)
-            .appendingPathComponent(share, isDirectory: true)
-            .appendingPathComponent("Document", isDirectory: true)
+        if owner == nil { return true }
+        if !share.isEmpty { return owner == account.id + "/" + share }
+        return owner?.hasPrefix(account.id + "/") == true
+    }
+
+    static func syncRoot(_ account: Account) -> URL {
+        documents.appendingPathComponent("Sync-" + String(account.id.prefix(8)), isDirectory: true)
+    }
+
+    static func localFolder(_ account: Account, _ share: String) -> URL {
+        if usesPrimaryInbox(account, share) { return inbox }
+        let root = syncRoot(account)
+        let target = root.appendingPathComponent("Document", isDirectory: true)
+        if !share.isEmpty {
+            let legacyShare = root.appendingPathComponent(share, isDirectory: true)
+            let legacyDoc = legacyShare.appendingPathComponent("Document", isDirectory: true)
+            let files = FileManager.default
+            if files.fileExists(atPath: legacyDoc.path), !files.fileExists(atPath: target.path) {
+                try? files.createDirectory(at: root, withIntermediateDirectories: true)
+                try? files.moveItem(at: legacyDoc, to: target)
+                if (try? files.contentsOfDirectory(atPath: legacyShare.path).isEmpty) == true {
+                    try? files.removeItem(at: legacyShare)
+                }
+            }
+        }
+        return target
+    }
+
+    static func downloadFolder(for account: Account?, share: String = "") -> URL {
+        guard let account, !usesPrimaryInbox(account, share) else {
+            return documents.appendingPathComponent("Download", isDirectory: true)
+        }
+        return syncRoot(account).appendingPathComponent("Download", isDirectory: true)
+    }
+
+    static func prepareServerFolders(for account: Account, share: String) {
+        let files = FileManager.default
+        let doc = localFolder(account, share)
+        let dl = downloadFolder(for: account, share: share)
+        try? localDirectory(doc)
+        try? localDirectory(dl)
+        if !usesPrimaryInbox(account, share) {
+            reveal(syncRoot(account))
+        }
+        reveal(doc)
+        reveal(dl)
+        _ = files
+    }
+
+    static func displayPath(_ url: URL) -> String {
+        url.pathComponents.dropFirst(documents.pathComponents.count).joined(separator: " → ")
     }
 
     typealias Progress = @Sendable (String, Int, Int?) async -> Void
@@ -201,6 +247,7 @@ enum FolderSync {
         let remoteRoot = dav.account.url.appendingPathComponent(name, isDirectory: true)
             .appendingPathComponent("Document", isDirectory: true)
         let localRoot = localFolder(dav.account, name)
+        prepareServerFolders(for: dav.account, share: name)
         try localDirectory(localRoot)
         if UserDefaults.standard.string(forKey: inboxOwner) == nil {
             UserDefaults.standard.set(dav.account.id + "/" + name, forKey: inboxOwner)

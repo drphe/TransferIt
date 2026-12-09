@@ -33,7 +33,7 @@ struct TranferItApp: App {
                         }
                         .tabItem { Label("Thư mục", systemImage: "folder") }
 
-                        NavigationStack { TransferView(accounts: model.accounts) }
+                        NavigationStack { TransferView(accounts: model.accounts, account: account, share: model.settings.share) }
                             .tabItem { Label("Truyền tệp", systemImage: "arrow.up.arrow.down") }
 
                         NavigationStack { SyncView(model: model, account: account) }
@@ -81,7 +81,7 @@ final class AppModel: ObservableObject {
     private var authenticating = false
     private var job: Task<[String], Never>?
     private var jobID: UUID?
-    private var currentRequest: SyncRequest?
+    @Published private var currentRequest: SyncRequest?
     @Published private var deferredRequest: SyncRequest?
     private var yieldedJob: UUID?
     private var previews = Set<UUID>()
@@ -566,7 +566,7 @@ struct SyncView: View {
             if !model.settings.share.isEmpty {
                 Section("Thư mục trên iPhone") {
                     let folder = FolderSync.localFolder(account, model.settings.share)
-                    Text(tr("Tệp → Trên iPhone → TranferIt → ") + folder.pathComponents.dropFirst(FolderSync.documents.pathComponents.count).joined(separator: " → "))
+                    Text(tr("Tệp → Trên iPhone → TranferIt → ") + FolderSync.displayPath(folder))
                     Text("Đồng bộ giữ lại dữ liệu ở phía còn lại khi một tệp bị xóa. Tệp sửa khác nhau ở hai thiết bị sẽ được báo xung đột.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -760,6 +760,7 @@ struct LibraryView: View {
     let share: SharedFolder?
     @State private var items: [DAVEntry] = []
     @State private var folders: [SharedFolder] = []
+    @State private var resolvedShare: SharedFolder?
     @State private var query = ""
     @AppStorage("showHidden") private var showHidden = true
     @AppStorage("libraryIconGrid") private var iconGrid = false
@@ -788,6 +789,7 @@ struct LibraryView: View {
         let url: URL
     }
 
+    private var effectiveShare: SharedFolder? { share ?? resolvedShare }
     private var browsableItems: [DAVEntry] { showHidden ? items : items.filter { !$0.name.hasPrefix(".") } }
 
     private var visibleItems: [DAVEntry] {
@@ -826,7 +828,7 @@ struct LibraryView: View {
         .task { await load(); await loadSize() }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if share?.writable == true {
+                if effectiveShare?.writable == true {
                     Button {
                         folderName = ""
                         creatingFolder = true
@@ -850,13 +852,13 @@ struct LibraryView: View {
             .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Hủy", role: .cancel) {}
         }
-        .fileImporter(isPresented: $uploading, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: $uploading, allowedContentTypes: [.item]) { result in
             Task { await upload(result) }
         }
         .quickLookPreview($preview)
         .sheet(item: $exporting) { file in FileActivity(url: file.url) }
         .sheet(item: $moving) { item in
-            if let share {
+            if let share = effectiveShare {
                 let root = account.url.appendingPathComponent(share.name, isDirectory: true)
                 NavigationStack {
                     MoveDestination(account: account, source: item, folder: root) { destination in
@@ -937,7 +939,7 @@ struct LibraryView: View {
 
     private func destination(_ item: DAVEntry) -> LibraryView {
         LibraryView(account: account, folder: item.url, title: item.name,
-                    share: share ?? folders.first { $0.name == item.name })
+                    share: effectiveShare ?? folders.first { $0.name.caseInsensitiveCompare(item.name) == .orderedSame })
     }
 
     private func tile(_ item: DAVEntry) -> some View {
@@ -1101,9 +1103,10 @@ struct LibraryView: View {
     }
 
     private func canChange(_ item: DAVEntry) -> Bool {
-        guard let share, share.writable else { return false }
+        guard let share = effectiveShare, share.writable else { return false }
         let shareRoot = account.url.appendingPathComponent(share.name, isDirectory: true)
-        if share.kind == "sync" && folder == shareRoot && item.name.caseInsensitiveCompare("Document") == .orderedSame { return false }
+        if share.kind == "sync" && folder.pathComponents == shareRoot.pathComponents &&
+            item.name.caseInsensitiveCompare("Document") == .orderedSame { return false }
         return true
     }
 
@@ -1111,7 +1114,17 @@ struct LibraryView: View {
         do {
             let dav = DAV(account)
             items = try await dav.list(folder)
-            if folder == account.url { folders = (try? await dav.sharedFolders()) ?? [] }
+            if folder == account.url {
+                folders = (try? await dav.sharedFolders()) ?? []
+            } else if effectiveShare == nil {
+                let allShares = (try? await dav.sharedFolders()) ?? []
+                let rootCount = account.url.pathComponents.count
+                let folderParts = folder.pathComponents
+                if folderParts.count > rootCount {
+                    let shareName = folderParts[rootCount]
+                    resolvedShare = allShares.first { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }
+                }
+            }
             message = items.isEmpty ? "Thư mục trống." : ""
         } catch {
             if !Task.isCancelled { message = connectionMessage(error) }
@@ -1191,7 +1204,7 @@ struct LibraryView: View {
     }
 
     private func createFolder(_ raw: String) async {
-        guard share?.writable == true, !busy else { return }
+        guard effectiveShare?.writable == true, !busy else { return }
         guard let name = validName(raw) else {
             message = tr("Tên thư mục không hợp lệ.")
             return
@@ -1212,21 +1225,27 @@ struct LibraryView: View {
     private func replace(_ item: DAVEntry) { replacing = item; uploading = true }
 
     private func upload(_ result: Result<URL, Error>) async {
-        guard share?.writable == true, !busy else { return }
+        guard effectiveShare?.writable == true, !busy else { return }
         busy = true
         defer { busy = false; replacing = nil }
         do {
             let file = try result.get()
             let accessed = file.startAccessingSecurityScopedResource()
-            defer { if accessed { file.stopAccessingSecurityScopedResource() } }
+            let files = FileManager.default
+            let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do {
+                try files.copyItem(at: file, to: temp)
+            } catch {
+                if accessed { file.stopAccessingSecurityScopedResource() }
+                throw error
+            }
+            if accessed { file.stopAccessingSecurityScopedResource() }
+            defer { try? files.removeItem(at: temp) }
             let client = DAV(account)
             if let replacing {
-                guard let tag = replacing.etag, tag.hasPrefix("\"") else {
-                    throw failure(tr("Hãy làm mới thư mục để xác minh bản hiện tại trước khi thay tệp."))
-                }
-                _ = try await client.upload(file, to: replacing.url, etag: tag)
+                _ = try await client.upload(temp, to: replacing.url, etag: replacing.etag, replace: true)
             } else {
-                _ = try await client.upload(file, to: folder.appendingPathComponent(file.lastPathComponent))
+                _ = try await client.upload(temp, to: folder.appendingPathComponent(file.lastPathComponent))
             }
             await load()
             await loadSize()
@@ -1251,6 +1270,7 @@ struct LibraryView: View {
 }
 
 private struct MoveDestination: View {
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("showHidden") private var showHidden = true
     let account: Account
     let source: DAVEntry
@@ -1271,6 +1291,9 @@ private struct MoveDestination: View {
             }
         }
         .navigationTitle(folder.lastPathComponent)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+        }
         .task {
             do {
                 children = try await DAV(account).list(folder).filter {

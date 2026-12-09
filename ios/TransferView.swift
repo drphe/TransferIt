@@ -122,6 +122,8 @@ struct NetworkMeter {
 
 struct TransferView: View {
     let accounts: [Account]
+    let account: Account
+    let share: String
     @StateObject private var receiver = PhoneReceiver()
     @Environment(\.scenePhase) private var phase
     @State private var panel: Panel?
@@ -149,10 +151,10 @@ struct TransferView: View {
                         transferCard(tr("Gửi"), detail: tr("Quét QR trên PC"), symbol: "arrow.up.right", color: .teal)
                     }.buttonStyle(.plain).disabled(sending != nil)
                     Button {
-                        if receiver.active { receiver.stop() } else { receiver.start() }
+                        if receiver.active { receiver.stop() } else { receiver.start(savingTo: downloadFolder) }
                     } label: {
-                        transferCard(receiver.active ? "Dừng nhận" : "Nhận",
-                                     detail: receiver.active ? "Đang chờ tệp" : "Nhận qua Wi-Fi",
+                        transferCard(receiver.active ? tr("Dừng nhận") : tr("Nhận"),
+                                     detail: receiver.active ? tr("Đang chờ tệp") : tr("Nhận qua Wi-Fi"),
                                      symbol: receiver.active ? "stop.fill" : "arrow.down.left", color: .blue)
                     }.buttonStyle(.plain)
                 }
@@ -165,7 +167,7 @@ struct TransferView: View {
                             Text("Trên PC, chọn Gửi → LocalSend → TranferIt iPhone.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        Text("Tệp → Trên iPhone → TranferIt → Download")
+                        Text(tr("Tệp → Trên iPhone → TranferIt → ") + FolderSync.displayPath(downloadFolder))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -304,6 +306,10 @@ struct TransferView: View {
         .contentShape(RoundedRectangle(cornerRadius: 24))
     }
 
+    private var downloadFolder: URL {
+        FolderSync.downloadFolder(for: account, share: share)
+    }
+
     private func scan() async {
         guard await AVCaptureDevice.requestAccess(for: .video) else {
             message = tr("Cho phép TranferIt dùng Camera trong Cài đặt iPhone để quét mã QR.")
@@ -356,7 +362,7 @@ struct TransferView: View {
                 if needsCertificate {
                     message = tr("Chưa xác minh được chứng chỉ của địa chỉ PC trong QR. Bấm Cài chứng chỉ cho PC này rồi thử lại.")
                 } else {
-                    message = Task.isCancelled ? "Đã hủy gửi." : connectionMessage(error)
+                    message = Task.isCancelled ? tr("Đã hủy gửi.") : connectionMessage(error)
                 }
             }
         }
