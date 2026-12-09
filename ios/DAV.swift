@@ -401,6 +401,23 @@ final class DAV {
         return []
     }
 
+    func createShareLink(for target: URL) async throws -> URL {
+        struct RequestBody: Encodable { let path: String }
+        struct ResponseBody: Decodable { let url: String }
+        let endpoint = account.url.appendingPathComponent(".tranferit-share-link", isDirectory: true)
+        var req = request(endpoint, "POST")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        let targetPath = URLComponents(url: target, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? target.path
+        req.httpBody = try JSONEncoder().encode(RequestBody(path: targetPath))
+        let (data, response) = try await session.data(for: req)
+        _ = try checked(response)
+        let decoded = try JSONDecoder().decode(ResponseBody.self, from: data)
+        guard let url = URL(string: decoded.url) else {
+            throw Self.failure(tr("Liên kết chia sẻ không hợp lệ."))
+        }
+        return url
+    }
+
     func folderWritable(_ folder: URL) async -> Bool {
         guard let (_, response) = try? await session.data(for: request(folder, "OPTIONS")),
               let http = response as? HTTPURLResponse,

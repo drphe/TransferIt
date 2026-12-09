@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct TranferItApp: App {
     static let refreshID = "app.tranferit.ios.refresh"
+    static let processingID = "app.tranferit.ios.processing"
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
     @AppStorage("theme") private var theme = "system"
@@ -65,6 +66,7 @@ struct TranferItApp: App {
             }
         }
         .backgroundTask(.appRefresh(Self.refreshID)) { await model.runBackground() }
+        .backgroundTask(.appProcessing(Self.processingID)) { await model.runBackground() }
     }
 }
 
@@ -162,13 +164,22 @@ final class AppModel: ObservableObject {
     }
 
     func schedule() {
-        let identifier = TranferItApp.refreshID
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        let refresh = TranferItApp.refreshID
+        let processing = TranferItApp.processingID
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refresh)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: processing)
         let backgroundCamera = settings.cameraAuto == true && settings.cameraBackground == true
-        guard account != nil, !settings.share.isEmpty, settings.automatic || backgroundCamera else { return }
-        let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
-        try? BGTaskScheduler.shared.submit(request)
+        let hasPending = deferredRequest != nil
+        guard account != nil, !settings.share.isEmpty, settings.automatic || backgroundCamera || hasPending else { return }
+        let refreshRequest = BGAppRefreshTaskRequest(identifier: refresh)
+        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(refreshRequest)
+
+        let processingRequest = BGProcessingTaskRequest(identifier: processing)
+        processingRequest.requiresNetworkConnectivity = true
+        processingRequest.requiresExternalPower = false
+        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        try? BGTaskScheduler.shared.submit(processingRequest)
     }
 
     func runBackground() async {
@@ -279,7 +290,7 @@ final class AppModel: ObservableObject {
         let progress: FolderSync.Progress = { [weak self] label, done, total in
             await self?.updateProgress(id, label, done, total)
         }
-        let running = Task.detached(priority: .utility) {
+        let running = Task.detached(priority: background ? .utility : .userInitiated) {
             var messages: [String] = []
             if folders {
                 do { messages.append(try await FolderSync.start(DAV(account), selected, progress: progress).summary) }
@@ -880,8 +891,14 @@ struct LibraryView: View {
             .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Hủy", role: .cancel) {}
         }
-        .fileImporter(isPresented: $uploading, allowedContentTypes: [.item]) { result in
-            Task { await upload(result) }
+        .sheet(isPresented: $uploading) {
+            LibraryDocumentPicker(allowsMultiple: replacing == nil) { urls in
+                uploading = false
+                Task { await uploadFiles(urls) }
+            } cancel: {
+                uploading = false
+                replacing = nil
+            }
         }
         .quickLookPreview($preview)
         .sheet(item: $exporting) { file in FileActivity(url: file.url) }
@@ -1093,6 +1110,9 @@ struct LibraryView: View {
                     Button { replace(item) } label: { Label("Sửa", systemImage: "pencil") }.tint(.orange)
                 }
             }
+            if !canChange(item) {
+                Button { Task { await shareLink(item) } } label: { Label("Chia sẻ", systemImage: "square.and.arrow.up") }.tint(.indigo)
+            }
             if !item.directory {
                 Button { open(item, externally: true) } label: { Label("Tải", systemImage: "arrow.down") }.tint(.blue)
                 Button { open(item, externally: false) } label: { Label("Xem", systemImage: "eye") }.tint(.teal)
@@ -1108,10 +1128,18 @@ struct LibraryView: View {
                     Button { open(item, externally: true) } label: {
                         Label("Tải xuống / Mở bằng…", systemImage: "arrow.down.to.line")
                     }
+                    Button { Task { await shareLink(item) } } label: {
+                        Label("Chia sẻ", systemImage: "square.and.arrow.up")
+                    }
                 }
             }
             if canChange(item) {
                 Section {
+                    if item.directory {
+                        Button { Task { await shareLink(item) } } label: {
+                            Label("Chia sẻ", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     Button { promptRename(item) } label: { Label("Đổi tên", systemImage: "pencil") }
                     Button { moving = item } label: { Label("Di chuyển", systemImage: "folder") }
                     if !item.directory {
@@ -1128,6 +1156,17 @@ struct LibraryView: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(tr("Thao tác với") + " " + item.name)
         .disabled(busy)
+    }
+
+    private func shareLink(_ item: DAVEntry) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let url = try await DAV(account).createShareLink(for: item.url)
+            exporting = ExportedFile(url: url)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func canChange(_ item: DAVEntry) -> Bool {
@@ -1260,28 +1299,23 @@ struct LibraryView: View {
 
     private func replace(_ item: DAVEntry) { replacing = item; uploading = true }
 
-    private func upload(_ result: Result<URL, Error>) async {
-        guard effectiveShare?.writable == true, !busy else { return }
+    private func uploadFiles(_ urls: [URL]) async {
+        guard effectiveShare?.writable == true, !busy, !urls.isEmpty else {
+            replacing = nil
+            return
+        }
         busy = true
+        let targetReplace = replacing
         defer { busy = false; replacing = nil }
         do {
-            let file = try result.get()
-            let accessed = file.startAccessingSecurityScopedResource()
-            let files = FileManager.default
-            let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            do {
-                try files.copyItem(at: file, to: temp)
-            } catch {
-                if accessed { file.stopAccessingSecurityScopedResource() }
-                throw error
-            }
-            if accessed { file.stopAccessingSecurityScopedResource() }
-            defer { try? files.removeItem(at: temp) }
             let client = DAV(account)
-            if let replacing {
-                _ = try await client.upload(temp, to: replacing.url, etag: replacing.etag, replace: true)
+            if let targetReplace, let file = urls.first {
+                _ = try await client.upload(file, to: targetReplace.url, etag: targetReplace.etag, replace: true)
             } else {
-                _ = try await client.upload(temp, to: folder.appendingPathComponent(file.lastPathComponent))
+                for file in urls {
+                    try Task.checkCancellation()
+                    _ = try await client.upload(file, to: folder.appendingPathComponent(file.lastPathComponent))
+                }
             }
             await load()
             await loadSize()
@@ -1337,6 +1371,41 @@ private struct MoveDestination: View {
                 }
             } catch { message = connectionMessage(error) }
         }
+    }
+}
+
+
+private struct LibraryDocumentPicker: UIViewControllerRepresentable {
+    let allowsMultiple: Bool
+    let picked: ([URL]) -> Void
+    let cancel: () -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = allowsMultiple
+        picker.delegate = context.coordinator
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(picked: picked, cancel: cancel) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let picked: ([URL]) -> Void
+        let cancel: () -> Void
+
+        init(picked: @escaping ([URL]) -> Void, cancel: @escaping () -> Void) {
+            self.picked = picked
+            self.cancel = cancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            picked(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { cancel() }
     }
 }
 
