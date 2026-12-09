@@ -1,0 +1,53 @@
+name: Build unsigned TranferIt IPA
+
+on:
+  push:
+    branches: [seafile-ios]
+  workflow_dispatch:
+
+concurrency:
+  group: unsigned-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Xcode
+        run: xcodebuild -version
+      - name: Check WebDAV listing fixtures
+        run: |
+          xcrun swiftc ios/DAV.swift ci/DAVListingChecks.swift -o "$RUNNER_TEMP/tranferit-dav-checks"
+          "$RUNNER_TEMP/tranferit-dav-checks"
+      - name: Check sync recovery and streamed download progress
+        run: |
+          xcrun swiftc ios/DAV.swift ios/FolderSync.swift ci/SyncChecks.swift -o "$RUNNER_TEMP/tranferit-sync-checks"
+          python3 ci/check_sync.py "$RUNNER_TEMP/tranferit-sync-checks"
+      - name: Build device app and package unsigned IPA
+        run: ci/build-unsigned-ipa.sh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: TranferIt-unsigned
+          path: build/TranferIt-unsigned.ipa
+          if-no-files-found: error
+      - name: Publish the IPA to the source branch
+        if: github.ref == 'refs/heads/seafile-ios'
+        run: |
+          mkdir -p dist
+          cp build/TranferIt-unsigned.ipa dist/
+          shasum -a 256 dist/TranferIt-unsigned.ipa
+          git add -f dist/TranferIt-unsigned.ipa
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Publish unsigned TranferIt iOS IPA [skip ci]'
+          git push origin HEAD:refs/heads/seafile-ios
