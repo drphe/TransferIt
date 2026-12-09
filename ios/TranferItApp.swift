@@ -1116,16 +1116,20 @@ struct LibraryView: View {
             items = try await dav.list(folder)
             if folder == account.url {
                 folders = (try? await dav.sharedFolders()) ?? []
-            } else if effectiveShare == nil {
+            } else if effectiveShare?.writable != true {
                 let allShares = (try? await dav.sharedFolders()) ?? []
                 let rootCount = account.url.pathComponents.count
                 let folderParts = folder.pathComponents
                 if folderParts.count > rootCount {
                     let shareName = folderParts[rootCount]
-                    if let matched = allShares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }) {
+                    if let matched = allShares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }),
+                       matched.writable {
                         resolvedShare = matched
                     } else if await dav.folderWritable(folder) {
-                        resolvedShare = SharedFolder(name: shareName, kind: "folder", writable: true)
+                        let kind = allShares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame })?.kind ?? "folder"
+                        resolvedShare = SharedFolder(name: shareName, kind: kind, writable: true)
+                    } else if let matched = allShares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }) {
+                        resolvedShare = matched
                     }
                 }
             }
