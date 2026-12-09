@@ -413,7 +413,7 @@ final class DAV {
         _ = try checked(response)
         let decoded = try JSONDecoder().decode(ResponseBody.self, from: data)
         guard let url = URL(string: decoded.url) else {
-            throw Self.failure(tr("Liên kết chia sẻ không hợp lệ."))
+            throw failure(tr("Liên kết chia sẻ không hợp lệ."))
         }
         return url
     }
