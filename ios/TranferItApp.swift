@@ -66,7 +66,6 @@ struct TranferItApp: App {
             }
         }
         .backgroundTask(.appRefresh(Self.refreshID)) { await model.runBackground() }
-        .backgroundTask(.appProcessing(Self.processingID)) { await model.runBackground() }
     }
 }
 
@@ -111,6 +110,20 @@ final class AppModel: ObservableObject {
         if let account { settings = .load(account) }
         locked = biometricEnabled && account != nil
         try? FolderSync.prepareInbox()
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: TranferItApp.processingID, using: nil) { [weak self] task in
+            guard let processingTask = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let work = Task { @MainActor [weak self] in
+                await self?.runBackground()
+            }
+            processingTask.expirationHandler = { work.cancel() }
+            Task {
+                _ = await work.value
+                processingTask.setTaskCompleted(success: !work.isCancelled)
+            }
+        }
     }
 
     func automaticTask(when phase: ScenePhase) -> AutomaticTask? {
@@ -1165,7 +1178,7 @@ struct LibraryView: View {
             let url = try await DAV(account).createShareLink(for: item.url)
             exporting = ExportedFile(url: url)
         } catch {
-            self.error = error.localizedDescription
+            message = connectionMessage(error)
         }
     }
 
