@@ -79,7 +79,7 @@ pub fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn segment(name: &str) -> String {
+pub(crate) fn segment(name: &str) -> String {
     let mut result = String::new();
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -168,11 +168,73 @@ pub fn render(
     options: &Options,
     index: Option<&Index>,
 ) -> Response {
+    render_internal(path, base, Path::new(""), share, None, options, index)
+}
+
+pub fn render_shared(
+    path: &Path,
+    base: &Path,
+    shared_root_rel: &Path,
+    share_name: &str,
+    token: &str,
+    options: &Options,
+    index: Option<&Index>,
+) -> Response {
+    render_internal(
+        path,
+        base,
+        shared_root_rel,
+        share_name,
+        Some(token),
+        options,
+        index,
+    )
+}
+
+pub fn shared_not_found() -> Response {
+    let html = format!(
+        r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Liên kết không khả dụng · TranferIt</title>
+<link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
+<body><header><span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</span>{THEME_CONTROLS}</header><main>
+<section class="empty"><h1>Liên kết chia sẻ không tồn tại hoặc đã hết hạn</h1><p style="margin-top:8px">Liên kết này đã hết hiệu lực sau khi máy chủ được làm mới hoặc tệp không còn tồn tại.</p></section>
+</main></body></html>"#
+    );
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
+fn render_internal(
+    path: &Path,
+    base: &Path,
+    shared_root_rel: &Path,
+    share: &str,
+    shared_token: Option<&str>,
+    options: &Options,
+    index: Option<&Index>,
+) -> Response {
     let table = options.table;
     let normalized = normalize(&options.query);
     let terms: Vec<&str> = normalized.split_whitespace().collect();
     let searching = !terms.is_empty();
-    let Ok(relative) = path.strip_prefix(base) else {
+    let shared_base = if shared_root_rel.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(shared_root_rel)
+    };
+    let Ok(relative) = path.strip_prefix(&shared_base) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok(index_relative) = path.strip_prefix(base) else {
         return StatusCode::FORBIDDEN.into_response();
     };
     let Ok(metadata) = fs::metadata(path) else {
@@ -186,8 +248,8 @@ pub fn render(
     let (mut entries, limited, counts) = if searching {
         match &snapshot {
             Some(snapshot) => {
-                let (entries, limited) = snapshot.search(relative, &terms);
-                (entries, limited, Some(snapshot.counts(relative)))
+                let (entries, limited) = snapshot.search(index_relative, &terms);
+                (entries, limited, Some(snapshot.counts(index_relative)))
             }
             None => (Vec::new(), false, None),
         }
@@ -206,11 +268,24 @@ pub fn render(
         (entries, false, Some(counts))
     };
     entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
-    let mut url = format!("/{share}/");
-    let mut crumbs =
-        format!("<a href=\"/\">Chia sẻ</a><span>/</span><a href=\"{url}\">{share}</a>");
-    let mut title = share.to_owned();
     let view_query = if table { "?view=table" } else { "" };
+    let (mut url, mut crumbs, mut title) = if let Some(token) = shared_token {
+        let root_url = format!("/share/folder/{token}/");
+        let root_label = shared_root_rel
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(share)
+            .to_owned();
+        let escaped_root = escape(&root_label);
+        let root_crumbs = format!("<a href=\"{root_url}{view_query}\">{escaped_root}</a>");
+        (root_url, root_crumbs, root_label)
+    } else {
+        let root_url = format!("/{share}/");
+        let root_crumbs =
+            format!("<a href=\"/\">Chia sẻ</a><span>/</span><a href=\"{root_url}\">{share}</a>");
+        (root_url, root_crumbs, share.to_owned())
+    };
     for part in relative.iter() {
         let part = part.to_string_lossy();
         let _ = write!(url, "{}/", segment(&part));
@@ -269,14 +344,45 @@ pub fn render(
     let (file_count, folder_count) = overview;
     let folder_created = date(timestamp(metadata.created()));
     let folder_modified = date(timestamp(metadata.modified()));
+    let can_share = shared_token.is_none();
+    let brand_html = if can_share {
+        format!(r#"<a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a>"#)
+    } else {
+        format!(r#"<span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</span>"#)
+    };
+    let toolbar_share = if can_share {
+        format!(r#"<button id="toolbar-share" type="button" class="share-btn toolbar-share" data-share-path="{url}">Chia sẻ</button>"#)
+    } else {
+        String::new()
+    };
+    let folder_share_block = if can_share {
+        format!(
+            r#"<div class="folder-share-wrap"><button id="folder-share" type="button" class="share-btn" data-share-path="{url}">Chia sẻ thư mục</button>
+<div id="folder-share-result" class="share-result" hidden><input id="folder-share-url" type="text" readonly aria-label="Đường dẫn chia sẻ"><button id="folder-share-copy" type="button">Sao chép</button></div>
+<p id="folder-share-status" class="share-status" aria-live="polite" hidden></p></div>"#
+        )
+    } else {
+        String::new()
+    };
+    let file_share_button = if can_share {
+        r#"<button id="selected-share" type="button" class="share-btn">Chia sẻ</button>"#
+    } else {
+        ""
+    };
+    let file_share_block = if can_share {
+        r#"<div id="file-share-result" class="share-result" hidden><input id="file-share-url" type="text" readonly aria-label="Đường dẫn chia sẻ"><button id="file-share-copy" type="button">Sao chép</button></div>
+<p id="file-share-status" class="share-status" aria-live="polite" hidden></p>"#
+    } else {
+        ""
+    };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · TranferIt</title>
 <link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
-<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a><span>Thư viện tài liệu</span>{THEME_CONTROLS}</header><main class="library-page">
+<body><header>{brand_html}<span>Thư viện tài liệu</span>{THEME_CONTROLS}</header><main class="library-page">
 <nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
-<div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
-<a href="{table_url}"{table_selected}>Bảng</a></div></section>
+<div class="toolbar-actions">{toolbar_share}<div class="views" aria-label="Chế độ hiển thị"><a href="{grid_url}"{grid_selected}>Lưới</a>
+<a href="{table_url}"{table_selected}>Bảng</a></div></div></section>
 <div class="library-layout">
 <aside class="library-details" aria-label="Thông tin">
 <section id="folder-panel" class="detail-card">
@@ -291,6 +397,7 @@ pub fn render(
 <div><dt>Ngày tạo</dt><dd>{folder_created}</dd></div>
 <div><dt>Cập nhật</dt><dd>{folder_modified}</dd></div>
 </dl>
+{folder_share_block}
 </section>
 <section id="file-panel" class="detail-card" hidden>
 <div class="detail-heading"><h2>Thông tin tệp</h2><button id="clear-selection" type="button" aria-label="Bỏ chọn tệp" title="Bỏ chọn tệp">×</button></div>
@@ -301,7 +408,8 @@ pub fn render(
 <div><dt>Ngày tạo</dt><dd id="selected-created"></dd></div>
 <div><dt>Cập nhật</dt><dd id="selected-modified"></dd></div>
 </dl>
-<div class="detail-actions"><a id="selected-download" download>Tải xuống</a><a id="selected-open" hidden>Mở PDF</a></div>
+<div class="detail-actions"><a id="selected-download" download>Tải xuống</a><a id="selected-open" hidden>Mở PDF</a>{file_share_button}</div>
+{file_share_block}
 </section>
 </aside>
 <section aria-label="Tài liệu"><p id="search-status" aria-live="polite"{pending_attr}>{count}</p><div id="library-results">"#
@@ -321,8 +429,20 @@ pub fn render(
             html.push_str("<ul class=\"grid\">");
         }
         for entry in entries {
-            let mut href = format!("/{share}/");
-            for (index, component) in entry.path.iter().enumerate() {
+            let entry_rel = if shared_root_rel.as_os_str().is_empty() {
+                entry.path.as_path()
+            } else {
+                let Ok(rel) = entry.path.strip_prefix(shared_root_rel) else {
+                    continue;
+                };
+                rel
+            };
+            let mut href = if let Some(token) = shared_token {
+                format!("/share/folder/{token}/")
+            } else {
+                format!("/{share}/")
+            };
+            for (index, component) in entry_rel.iter().enumerate() {
                 if index > 0 {
                     href.push('/');
                 }
@@ -333,7 +453,7 @@ pub fn render(
                 href.push_str(view_query);
             }
             let location = searching
-                .then(|| entry.path.strip_prefix(relative).ok()?.parent())
+                .then(|| entry.path.strip_prefix(index_relative).ok()?.parent())
                 .flatten()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(|parent| {

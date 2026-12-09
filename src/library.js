@@ -37,6 +37,17 @@
     const closeSelection = document.querySelector("#clear-selection");
     const download = document.querySelector("#selected-download");
     const open = document.querySelector("#selected-open");
+    const selectedShare = document.querySelector("#selected-share");
+    const fileShareResult = document.querySelector("#file-share-result");
+    const fileShareUrl = document.querySelector("#file-share-url");
+    const fileShareCopy = document.querySelector("#file-share-copy");
+    const fileShareStatus = document.querySelector("#file-share-status");
+    const folderShare = document.querySelector("#folder-share");
+    const toolbarShare = document.querySelector("#toolbar-share");
+    const folderShareResult = document.querySelector("#folder-share-result");
+    const folderShareUrl = document.querySelector("#folder-share-url");
+    const folderShareCopy = document.querySelector("#folder-share-copy");
+    const folderShareStatus = document.querySelector("#folder-share-status");
     const wide = window.matchMedia("(min-width: 900px)");
     const fields = Object.fromEntries(["name", "kind", "size", "created", "modified"]
         .map(field => [field, document.querySelector(`#selected-${field}`)]));
@@ -47,6 +58,8 @@
     function clearSelection(returnFocus = false) {
         if (!selected) return;
         selected.removeAttribute("aria-current");
+        if (fileShareResult) fileShareResult.hidden = true;
+        if (fileShareStatus) { fileShareStatus.hidden = true; fileShareStatus.textContent = ""; }
         filePanel.hidden = true;
         folderPanel.hidden = false;
         if (returnFocus) selected.focus();
@@ -75,6 +88,68 @@
         filePanel.hidden = false;
     });
     closeSelection.addEventListener("click", () => clearSelection(true));
+
+    async function createShareLink(targetPath, resultBox, urlInput, statusEl, trigger) {
+        if (!targetPath || !resultBox || !urlInput || !statusEl) return;
+        if (trigger) trigger.disabled = true;
+        statusEl.hidden = false;
+        statusEl.textContent = "Đang tạo liên kết…";
+        try {
+            const response = await fetch("/.tranferit-share-link/", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ path: targetPath })
+            });
+            if (!response.ok) throw new Error("Unable to create share link");
+            const data = await response.json();
+            urlInput.value = data.url;
+            resultBox.hidden = false;
+            statusEl.hidden = true;
+            statusEl.textContent = "";
+        } catch {
+            statusEl.hidden = false;
+            statusEl.textContent = "Không tạo được liên kết chia sẻ.";
+        } finally {
+            if (trigger) trigger.disabled = false;
+        }
+    }
+
+    async function copyShareUrl(urlInput, statusEl) {
+        if (!urlInput || !urlInput.value) return;
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(urlInput.value);
+            } else {
+                urlInput.select();
+                document.execCommand("copy");
+            }
+            if (statusEl) {
+                statusEl.hidden = false;
+                statusEl.textContent = "Đã sao chép liên kết.";
+            }
+        } catch {
+            urlInput.select();
+            if (statusEl) {
+                statusEl.hidden = false;
+                statusEl.textContent = "Hãy sao chép thủ công liên kết ở trên.";
+            }
+        }
+    }
+
+    folderShare?.addEventListener("click", () => {
+        createShareLink(folderShare.dataset.sharePath, folderShareResult, folderShareUrl, folderShareStatus, folderShare);
+    });
+    toolbarShare?.addEventListener("click", () => {
+        createShareLink(toolbarShare.dataset.sharePath, folderShareResult, folderShareUrl, folderShareStatus, toolbarShare);
+    });
+    selectedShare?.addEventListener("click", () => {
+        if (!selected) return;
+        const targetPath = new URL(selected.href).pathname;
+        createShareLink(targetPath, fileShareResult, fileShareUrl, fileShareStatus, selectedShare);
+    });
+    folderShareCopy?.addEventListener("click", () => copyShareUrl(folderShareUrl, folderShareStatus));
+    fileShareCopy?.addEventListener("click", () => copyShareUrl(fileShareUrl, fileShareStatus));
+
     document.addEventListener("keydown", event => {
         if (event.key === "Escape" && selected) {
             event.preventDefault();

@@ -26,8 +26,8 @@ pub(super) async fn put(
             io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
             _ => StatusCode::INSUFFICIENT_STORAGE,
         })?;
-    let mut writer =
-        tokio::fs::File::from_std(staging.reopen().map_err(|_| StatusCode::FORBIDDEN)?);
+    let file = tokio::fs::File::from_std(staging.reopen().map_err(|_| StatusCode::FORBIDDEN)?);
+    let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         writer
@@ -36,10 +36,14 @@ pub(super) async fn put(
             .map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
     }
     writer
+        .flush()
+        .await
+        .map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
+    writer
+        .into_inner()
         .sync_all()
         .await
         .map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
-    drop(writer);
 
     let _guard = share.sync_writes.lock().await;
     if checked_path(share, parts.uri.path()).as_ref() != Some(&destination) {

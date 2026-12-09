@@ -1,5 +1,6 @@
 mod cloudflare_limits;
 pub(crate) mod local_tls;
+mod share_links;
 mod sync_upload;
 mod traffic;
 
@@ -99,6 +100,7 @@ struct Service {
     transfers: crate::transfer::Transfers,
     screens: crate::screen::Shares,
     local_authority: Option<local_tls::setup::PublicAuthority>,
+    share_links: share_links::Store,
 }
 
 fn local_timestamp(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -489,6 +491,14 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
     {
         return crate::library::icon();
     }
+    if request.uri().path() == crate::library::SCRIPT_PATH
+        && matches!(request.method().as_str(), "GET" | "HEAD")
+    {
+        return crate::library::script();
+    }
+    if let Some(rest) = path.strip_prefix("/share/") {
+        return handle_public_share(state, rest, request).await;
+    }
     let authenticated = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -530,6 +540,9 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
         )
             .into_response();
     }
+    if url == "/.tranferit-share-link/" {
+        return handle_create_share_link(state, scope, request).await;
+    }
     if url == "/.tranferit-sync/" {
         if request.method() != "GET" {
             return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response();
@@ -548,9 +561,6 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
             axum::Json(folders),
         )
             .into_response();
-    }
-    if url == crate::library::SCRIPT_PATH && request.method() == "GET" {
-        return crate::library::script();
     }
     if url == "/" && request.method() == "GET" {
         let table = request
@@ -677,6 +687,266 @@ async fn respond(state: &Service, scope: crate::screen::Scope, request: Request)
         }
     }
     response
+}
+
+async fn handle_create_share_link(
+    state: &Service,
+    scope: crate::screen::Scope,
+    request: Request,
+) -> Response {
+    if request.method() != "POST" {
+        return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response();
+    }
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("localhost")
+        .to_owned();
+    let proto = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| matches!(*value, "http" | "https"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if scope == crate::screen::Scope::Internet || state.local_authority.is_some() {
+                "https".to_owned()
+            } else {
+                "http".to_owned()
+            }
+        });
+    #[derive(serde::Deserialize)]
+    struct ShareLinkRequest {
+        path: String,
+    }
+    #[derive(serde::Serialize)]
+    struct ShareLinkResponse {
+        token: String,
+        kind: &'static str,
+        path: String,
+        url: String,
+    }
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 16 * 1024).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(payload) = serde_json::from_slice::<ShareLinkRequest>(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let target_url = if payload.path.starts_with('/') {
+        payload.path
+    } else {
+        format!("/{}", payload.path)
+    };
+    let name = target_url
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let name = percent_encoding::percent_decode_str(&name)
+        .decode_utf8_lossy()
+        .into_owned();
+    let Some(share) = state.shares.mounts.lock().unwrap().get(&name).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(source) = checked_path(&share, &target_url) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok(meta) = fs::symlink_metadata(&source) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(rel_path) = source.strip_prefix(&share.base).map(Path::to_path_buf) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let is_dir = meta.is_dir();
+    let Ok(token) = state.share_links.get_or_create(name, rel_path, is_dir) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let kind = if is_dir { "folder" } else { "file" };
+    let share_path = format!("/share/{kind}/{token}");
+    let url = format!("{proto}://{host}{share_path}");
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        axum::Json(ShareLinkResponse {
+            token,
+            kind,
+            path: share_path,
+            url,
+        }),
+    )
+        .into_response()
+}
+
+async fn handle_public_share(state: &Service, rest: &str, mut request: Request) -> Response {
+    if !matches!(request.method().as_str(), "GET" | "HEAD") {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, HEAD")],
+        )
+            .into_response();
+    }
+    let query = request.uri().query().map(str::to_owned);
+    let force_download = query.as_deref().is_some_and(|raw| {
+        form_urlencoded::parse(raw.as_bytes())
+            .any(|(key, value)| key == "download" && value == "1")
+    });
+    if let Some(token) = rest.strip_prefix("file/") {
+        if token.is_empty() || token.contains('/') {
+            return crate::library::shared_not_found();
+        }
+        let Some(entry) = state.share_links.lookup(token) else {
+            return crate::library::shared_not_found();
+        };
+        if entry.is_dir {
+            return crate::library::shared_not_found();
+        }
+        let Some(share) = state
+            .shares
+            .mounts
+            .lock()
+            .unwrap()
+            .get(&entry.share_name)
+            .cloned()
+        else {
+            return crate::library::shared_not_found();
+        };
+        let mut internal_url = format!("/{}", crate::library::segment(&entry.share_name));
+        for component in entry.rel_path.iter() {
+            internal_url.push('/');
+            internal_url.push_str(&crate::library::segment(&component.to_string_lossy()));
+        }
+        let Some(source) = checked_path(&share, &internal_url) else {
+            return crate::library::shared_not_found();
+        };
+        if !fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file() && !is_link(&meta)) {
+            return crate::library::shared_not_found();
+        }
+        let new_uri_str = match query.as_deref() {
+            Some(q) => format!("{internal_url}?{q}"),
+            None => internal_url,
+        };
+        let Ok(new_uri) = new_uri_str.parse::<axum::http::Uri>() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        *request.uri_mut() = new_uri;
+        let mut response = share.dav.handle(request).await.into_response();
+        if response.status().is_success() {
+            response
+                .headers_mut()
+                .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+            if force_download {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, "attachment".parse().unwrap());
+            }
+        }
+        return response;
+    }
+    if let Some(folder_rest) = rest.strip_prefix("folder/") {
+        let (token, subpath) = match folder_rest.split_once('/') {
+            Some((token, subpath)) => (token, subpath),
+            None => (folder_rest, ""),
+        };
+        if token.is_empty() {
+            return crate::library::shared_not_found();
+        }
+        let Some(entry) = state.share_links.lookup(token) else {
+            return crate::library::shared_not_found();
+        };
+        if !entry.is_dir {
+            return crate::library::shared_not_found();
+        }
+        let Some(share) = state
+            .shares
+            .mounts
+            .lock()
+            .unwrap()
+            .get(&entry.share_name)
+            .cloned()
+        else {
+            return crate::library::shared_not_found();
+        };
+        let mut internal_url = format!("/{}", crate::library::segment(&entry.share_name));
+        for component in entry.rel_path.iter() {
+            internal_url.push('/');
+            internal_url.push_str(&crate::library::segment(&component.to_string_lossy()));
+        }
+        if !subpath.is_empty() {
+            internal_url.push('/');
+            internal_url.push_str(subpath);
+        }
+        let Some(source) = checked_path(&share, &internal_url) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let shared_root = if entry.rel_path.as_os_str().is_empty() {
+            share.base.clone()
+        } else {
+            share.base.join(&entry.rel_path)
+        };
+        if source.strip_prefix(&shared_root).is_err() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let Ok(meta) = fs::symlink_metadata(&source) else {
+            return crate::library::shared_not_found();
+        };
+        if is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        if meta.is_dir() {
+            if request.method() == "HEAD" {
+                return (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                )
+                    .into_response();
+            }
+            let options = crate::library::Options::parse(query.as_deref().unwrap_or_default());
+            let base = share.base.clone();
+            let rel_path = entry.rel_path;
+            let share_name = entry.share_name;
+            let token_owned = token.to_owned();
+            let index = share.index.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::library::render_shared(
+                    &source,
+                    &base,
+                    &rel_path,
+                    &share_name,
+                    &token_owned,
+                    &options,
+                    index.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        let new_uri_str = match query.as_deref() {
+            Some(q) => format!("{internal_url}?{q}"),
+            None => internal_url,
+        };
+        let Ok(new_uri) = new_uri_str.parse::<axum::http::Uri>() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        *request.uri_mut() = new_uri;
+        let mut response = share.dav.handle(request).await.into_response();
+        if response.status().is_success() {
+            response
+                .headers_mut()
+                .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+            if force_download {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, "attachment".parse().unwrap());
+            }
+        }
+        return response;
+    }
+    crate::library::shared_not_found()
 }
 
 struct Mdns {
