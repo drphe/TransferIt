@@ -21,7 +21,7 @@ struct TranferItApp: App {
                 if model.locked {
                     VStack(alignment: .center, spacing: 18) {
                         Image(systemName: "lock.shield").font(.system(size: 42))
-                        Text("TranferIt").font(.largeTitle.bold())
+                        Text("TransferIt").font(.largeTitle.bold())
                         Button("Mở khóa") { Task { await model.unlock() } }.buttonStyle(.borderedProminent)
                         if !model.error.isEmpty { Text(model.error).foregroundStyle(.secondary) }
                     }
@@ -30,7 +30,7 @@ struct TranferItApp: App {
                 } else if let account = model.account {
                     TabView {
                         NavigationStack {
-                            LibraryView(account: account, folder: account.url, title: "TranferIt", share: nil)
+                            LibraryView(account: account, folder: account.url, title: "TransferIt", share: nil)
                         }
                         .tabItem { Label("Thư mục", systemImage: "folder") }
 
@@ -354,7 +354,7 @@ final class AppModel: ObservableObject {
         defer { authenticating = false }
         let context = LAContext()
         do {
-            if try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: tr("Bảo vệ tài khoản và tệp trong TranferIt.")) {
+            if try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: tr("Bảo vệ tài khoản và tệp trong TransferIt.")) {
                 error = ""
                 completion()
             }
@@ -371,7 +371,7 @@ func connectionMessage(_ error: Error) -> String {
          NSURLErrorSecureConnectionFailed:
         return tr("Không xác minh được HTTPS. Hãy kiểm tra IP trong tab Kết nối, rồi dùng nút Cài đặt cert để xác minh CA của máy chủ.")
     case NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet, NSURLErrorTimedOut:
-        return tr("Không kết nối được máy chủ. Kiểm tra iPhone cùng Wi-Fi, quyền Mạng cục bộ của TranferIt và cổng máy chủ.")
+        return tr("Không kết nối được máy chủ. Kiểm tra iPhone cùng Wi-Fi, quyền Mạng cục bộ của TransferIt và cổng máy chủ.")
     default: return error.localizedDescription
     }
 }
@@ -447,10 +447,10 @@ struct LoginView: View {
                     Section("Máy chủ") { Text(pending.host.absoluteString) }
                     Section("SHA-256") {
                         Text(pending.fingerprint).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                        Text("Đối chiếu mã này với tab Kết nối trên máy tính trước khi cài. Chứng chỉ chỉ dùng trong TranferIt trên iPhone này.")
+                        Text("Đối chiếu mã này với tab Kết nối trên máy tính trước khi cài. Chứng chỉ chỉ dùng trong TransferIt trên iPhone này.")
                             .font(.footnote)
                     }
-                    Button("Mã khớp · Cài vào TranferIt") {
+                    Button("Mã khớp · Cài vào TransferIt") {
                         certificate = pending
                         candidate = nil
                         message = ""
@@ -540,7 +540,7 @@ struct SyncView: View {
             Button {
                 Task {
                     if await screenCameraPermission() { screenFlow = ScreenFlow() }
-                    else { screenError = tr("Cho phép TranferIt dùng Camera trong Cài đặt iPhone để quét mã QR.") }
+                    else { screenError = tr("Cho phép TransferIt dùng Camera trong Cài đặt iPhone để quét mã QR.") }
                 }
             } label: { Label("Màn hình phụ", systemImage: "rectangle.connected.to.line.below") }
         }
@@ -613,12 +613,12 @@ struct SyncView: View {
             } header: {
                 Text("Camera Upload")
             } footer: {
-                Text("Ảnh và video được lưu vào Camera Upload, cùng cấp với Document. iOS quyết định thời gian chạy nền. TranferIt có thể tải bản gốc từ iCloud khi có kết nối phù hợp.")
+                Text("Ảnh và video được lưu vào Camera Upload, cùng cấp với Document. iOS quyết định thời gian chạy nền. TransferIt có thể tải bản gốc từ iCloud khi có kết nối phù hợp.")
             }
             if !model.settings.share.isEmpty {
                 Section("Thư mục trên iPhone") {
                     let folder = FolderSync.localFolder(account, model.settings.share)
-                    Text(tr("Tệp → Trên iPhone → TranferIt → ") + FolderSync.displayPath(folder))
+                    Text(tr("Tệp → Trên iPhone → TransferIt → ") + FolderSync.displayPath(folder))
                     Text("Đồng bộ giữ lại dữ liệu ở phía còn lại khi một tệp bị xóa. Tệp sửa khác nhau ở hai thiết bị sẽ được báo xung đột.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -670,7 +670,7 @@ struct SyncView: View {
     private func requestPhotos() async {
         let result = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         if result != .authorized && result != .limited {
-            message = tr("Hãy cho TranferIt quyền truy cập ảnh trong Cài đặt iPhone.")
+            message = tr("Hãy cho TransferIt quyền truy cập ảnh trong Cài đặt iPhone.")
         }
     }
 

@@ -12,13 +12,13 @@ private struct TransferLink {
               let scheme = parts.scheme, ["https", "http"].contains(scheme),
               parts.host != nil, parts.user == nil, parts.password == nil,
               parts.fragment == nil, parts.query == nil, let scanned = parts.url else {
-            throw failure(tr("Mã QR không phải liên kết nhận của TranferIt."))
+            throw failure(tr("Mã QR không phải liên kết nhận của TransferIt."))
         }
         let path = scanned.path.split(separator: "/")
         guard path.count == 2, path.first == ".transfer", path[1].utf8.count == 32,
               path[1].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                   (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
-            throw failure(tr("Hãy quét mã QR ở chế độ Nhận của TranferIt trên PC."))
+            throw failure(tr("Hãy quét mã QR ở chế độ Nhận của TransferIt trên PC."))
         }
         parts.path = "/.transfer/" + path[1] + "/"
         guard let endpoint = parts.url else { throw failure(tr("Mã QR không hợp lệ.")) }
@@ -164,10 +164,10 @@ struct TransferView: View {
                         Label(receiver.status, systemImage: "arrow.down.to.line").font(.subheadline.weight(.semibold))
                         if let meter = receiver.progress { meterView(meter) }
                         if receiver.active && receiver.progress == nil {
-                            Text("Trên PC, chọn Gửi → LocalSend → TranferIt iPhone.")
+                            Text("Trên PC, chọn Gửi → LocalSend → TransferIt iPhone.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        Text(tr("Tệp → Trên iPhone → TranferIt → ") + FolderSync.displayPath(downloadFolder))
+                        Text(tr("Tệp → Trên iPhone → TransferIt → ") + FolderSync.displayPath(downloadFolder))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -312,7 +312,7 @@ struct TransferView: View {
 
     private func scan() async {
         guard await AVCaptureDevice.requestAccess(for: .video) else {
-            message = tr("Cho phép TranferIt dùng Camera trong Cài đặt iPhone để quét mã QR.")
+            message = tr("Cho phép TransferIt dùng Camera trong Cài đặt iPhone để quét mã QR.")
             return
         }
         link = nil

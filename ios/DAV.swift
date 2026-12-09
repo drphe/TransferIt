@@ -19,7 +19,7 @@ struct Account: Codable, Identifiable {
         guard let scheme = parts?.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = parts?.host, !host.isEmpty, parts?.user == nil, parts?.password == nil,
               parts?.query == nil, parts?.fragment == nil, let path = parts?.path, ["", "/"].contains(path)
-        else { throw failure(tr("Nhập URL gốc của TranferIt, ví dụ http://192.168.1.10:8080.")) }
+        else { throw failure(tr("Nhập URL gốc của TransferIt, ví dụ http://192.168.1.10:8080.")) }
         parts?.scheme = scheme
         parts?.path = "/"
         guard let url = parts?.url, (1...65535).contains(url.port ?? 443) else {
@@ -221,7 +221,7 @@ struct LocalCertificate: Identifiable {
         do {
             return Self(host: host, data: try await fetch(url, bootstrap: false))
         } catch {
-            throw failure(tr("Không tải được CA. Kiểm tra cùng Wi-Fi, tường lửa và nhập cổng từ dòng Trang cài chứng chỉ trong TranferIt Windows."))
+            throw failure(tr("Không tải được CA. Kiểm tra cùng Wi-Fi, tường lửa và nhập cổng từ dòng Trang cài chứng chỉ trong TransferIt Windows."))
         }
     }
 
@@ -359,7 +359,7 @@ final class DAV {
         request.httpMethod = method
         let credentials = Data((account.user + ":" + account.password).utf8).base64EncodedString()
         request.setValue("Basic " + credentials, forHTTPHeaderField: "Authorization")
-        request.setValue("TranferIt-iOS/1.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("TransferIt-iOS/1.1", forHTTPHeaderField: "User-Agent")
         return request
     }
 
@@ -380,7 +380,7 @@ final class DAV {
         let url = account.url.appendingPathComponent(".tranferit-sync", isDirectory: true)
         let (data, response) = try await session.data(for: request(url, "GET"))
         if (response as? HTTPURLResponse)?.statusCode == 404 {
-            throw failure(tr("Máy chủ chưa mở danh sách Sync. Hãy cập nhật TranferIt trên PC lên v0.10.8 trở lên."))
+            throw failure(tr("Máy chủ chưa mở danh sách Sync. Hãy cập nhật TransferIt trên PC lên v0.10.8 trở lên."))
         }
         _ = try checked(response)
         return try JSONDecoder().decode([String].self, from: data).filter {

@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 command -v xcodebuild >/dev/null || { echo 'Build requires macOS with Xcode and the iOS SDK.' >&2; exit 1; }
 
-output="$PWD/build/TranferIt-unsigned.ipa"
+output="$PWD/build/TransferIt-unsigned.ipa"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 

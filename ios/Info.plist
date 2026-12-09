@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>vi</string>
 	<key>CFBundleDisplayName</key>
-	<string>TranferIt</string>
+	<string>TransferIt</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.7</string>
+	<string>1.3.8</string>
 	<key>CFBundleVersion</key>
-	<string>11</string>
+	<string>12</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -43,7 +43,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>TranferIt cần kết nối máy chủ trên máy tính để chia sẻ và đồng bộ tệp.</string>
+	<string>TransferIt cần kết nối máy chủ trên máy tính để chia sẻ và đồng bộ tệp.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -64,11 +64,11 @@
 		<false/>
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Mở khóa ứng dụng TranferIt.</string>
+	<string>Mở khóa ứng dụng TransferIt.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Chọn và tự động tải ảnh, video lên máy chủ TranferIt của bạn.</string>
+	<string>Chọn và tự động tải ảnh, video lên máy chủ TransferIt của bạn.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Quét mã QR để gửi tệp tới TranferIt trên máy tính.</string>
+	<string>Quét mã QR để gửi tệp tới TransferIt trên máy tính.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_tranferit-recv._tcp</string>

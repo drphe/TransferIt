@@ -1,8 +1,8 @@
-name: Build unsigned TranferIt IPA
+name: Build unsigned TransferIt IPA
 
 on:
   push:
-    branches: [seafile-ios]
+    branches: [seafile-ios, ios-app]
   workflow_dispatch:
 
 concurrency:
@@ -34,20 +34,20 @@ jobs:
         run: bash ci/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v5
         with:
-          name: TranferIt-unsigned
-          path: build/TranferIt-unsigned.ipa
+          name: TransferIt-unsigned
+          path: build/TransferIt-unsigned.ipa
           if-no-files-found: error
       - name: Publish the IPA to the source branch
-        if: github.ref == 'refs/heads/seafile-ios'
+        if: github.ref == 'refs/heads/seafile-ios' || github.ref == 'refs/heads/ios-app'
         run: |
           mkdir -p dist
-          cp build/TranferIt-unsigned.ipa dist/
-          shasum -a 256 dist/TranferIt-unsigned.ipa
-          git add -f dist/TranferIt-unsigned.ipa
+          cp build/TransferIt-unsigned.ipa dist/
+          shasum -a 256 dist/TransferIt-unsigned.ipa
+          git add -f dist/TransferIt-unsigned.ipa
           if git diff --cached --quiet; then
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Publish unsigned TranferIt iOS IPA [skip ci]'
-          git push origin HEAD:refs/heads/seafile-ios
+          git commit -m 'Publish unsigned TransferIt iOS IPA [skip ci]'
+          git push origin HEAD:"${GITHUB_REF_NAME}"

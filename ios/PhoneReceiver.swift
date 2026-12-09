@@ -64,7 +64,7 @@ final class PhoneReceiver: ObservableObject {
             let params = NWParameters.tcp
             params.requiredInterfaceType = .wifi
             let server = try NWListener(using: params)
-            server.service = NWListener.Service(name: "TranferIt iPhone", type: "_tranferit-recv._tcp")
+            server.service = NWListener.Service(name: "TransferIt iPhone", type: "_tranferit-recv._tcp")
             server.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
                     guard let self, self.listener === server else { return }
@@ -107,7 +107,7 @@ final class PhoneReceiver: ObservableObject {
     }
 
     fileprivate func info() -> [String: Any] {
-        ["alias":"TranferIt iPhone", "version":"2.2", "deviceModel":"iPhone",
+        ["alias":"TransferIt iPhone", "version":"2.2", "deviceModel":"iPhone",
          "deviceType":"mobile", "fingerprint":fingerprint, "protocol":"http",
          "port":Int(listener?.port?.rawValue ?? 0)]
     }

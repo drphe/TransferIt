@@ -74,7 +74,7 @@ enum CameraUpload {
         }
         let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard authorization == .authorized || authorization == .limited else {
-            throw failure(tr("Hãy cho TranferIt quyền đọc thư viện ảnh để dùng Camera Upload."))
+            throw failure(tr("Hãy cho TransferIt quyền đọc thư viện ảnh để dùng Camera Upload."))
         }
 
         let dav = DAV(account, wifiOnly: wifiOnly)
