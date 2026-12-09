@@ -151,7 +151,14 @@ final class DAVSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+        if let next = request.url,
+           let a = URLComponents(url: home, resolvingAgainstBaseURL: true),
+           let b = URLComponents(url: next, resolvingAgainstBaseURL: true),
+           DAV.sameOrigin(a, b) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 }
 
@@ -382,11 +389,25 @@ final class DAV {
     }
 
     func sharedFolders() async throws -> [SharedFolder] {
-        let url = account.url.appendingPathComponent(".tranferit-shares", isDirectory: true)
-        let (data, response) = try await session.data(for: request(url, "GET"))
-        if (response as? HTTPURLResponse)?.statusCode == 404 { return [] }
-        _ = try checked(response)
-        return try JSONDecoder().decode([SharedFolder].self, from: data)
+        for isDir in [false, true] {
+            let url = account.url.appendingPathComponent(".tranferit-shares", isDirectory: isDir)
+            let (data, response) = try await session.data(for: request(url, "GET"))
+            if let http = response as? HTTPURLResponse, http.statusCode == 404 { continue }
+            _ = try checked(response)
+            if let decoded = try? JSONDecoder().decode([SharedFolder].self, from: data) {
+                return decoded
+            }
+        }
+        return []
+    }
+
+    func folderWritable(_ folder: URL) async -> Bool {
+        guard let (_, response) = try? await session.data(for: request(folder, "OPTIONS")),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return false }
+        let allow = (http.value(forHTTPHeaderField: "Allow") ?? "").uppercased()
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        return allow.contains("PUT") || allow.contains("MKCOL") || allow.contains("DELETE")
     }
 
     func list(_ folder: URL) async throws -> [DAVEntry] {

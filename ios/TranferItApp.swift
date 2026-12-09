@@ -1122,7 +1122,11 @@ struct LibraryView: View {
                 let folderParts = folder.pathComponents
                 if folderParts.count > rootCount {
                     let shareName = folderParts[rootCount]
-                    resolvedShare = allShares.first { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }
+                    if let matched = allShares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }) {
+                        resolvedShare = matched
+                    } else if await dav.folderWritable(folder) {
+                        resolvedShare = SharedFolder(name: shareName, kind: "folder", writable: true)
+                    }
                 }
             }
             message = items.isEmpty ? "Thư mục trống." : ""
