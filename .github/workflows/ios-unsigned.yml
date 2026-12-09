@@ -31,7 +31,7 @@ jobs:
           xcrun swiftc ios/DAV.swift ios/FolderSync.swift ci/SyncChecks.swift -o "$RUNNER_TEMP/tranferit-sync-checks"
           python3 ci/check_sync.py "$RUNNER_TEMP/tranferit-sync-checks"
       - name: Build device app and package unsigned IPA
-        run: ci/build-unsigned-ipa.sh
+        run: bash ci/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v5
         with:
           name: TranferIt-unsigned
