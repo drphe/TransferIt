@@ -222,7 +222,8 @@ private final class PhoneHTTP {
                 guard let offer = await receiver.begin(session: session, file: id, token: token, source: source, length: request.length)
                 else { try await reply(403); return }
                 do {
-                    try await save(offer) { bytes in
+                    let directory = await receiver.downloadDirectory
+                    try await save(offer, to: directory) { bytes in
                         await receiver.update(session: session, file: id, bytes: bytes)
                     }
                     await receiver.finish(session: session, file: id, saved: true)
@@ -290,9 +291,8 @@ private final class PhoneHTTP {
         return result
     }
 
-    private func save(_ offer: PhoneReceiver.FileOffer, progress: (Int64) async -> Void) async throws {
+    private func save(_ offer: PhoneReceiver.FileOffer, to directory: URL, progress: (Int64) async -> Void) async throws {
         let files = FileManager.default
-        let directory = await receiver.downloadDirectory
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent("." + UUID().uuidString)
         guard files.createFile(atPath: temporary.path, contents: nil) else { throw failure(tr("Không ghi được tệp.")) }
