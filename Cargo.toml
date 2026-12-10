@@ -1,6 +1,6 @@
 [package]
-name = "tranferit"
-version = "0.10.11"
+name = "transferit"
+version = "0.10.13"
 edition = "2024"
 
 [dependencies]

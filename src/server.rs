@@ -1476,8 +1476,8 @@ mod tests {
         assert!(request("/later/")?.starts_with("HTTP/1.1 404"));
         assert!(request("/archived/")?.starts_with("HTTP/1.1 404"));
         assert!(request("/documents/")?.contains("Thư viện tài liệu"));
-        assert!(request("/documents/")?.contains("· TranferIt</title>"));
-        assert!(request("/")?.contains("<title>TranferIt ·"));
+        assert!(request("/documents/")?.contains("· TransferIt</title>"));
+        assert!(request("/")?.contains("<title>TransferIt ·"));
 
         let origin = server.cloudflare_origin(&runtime, 0, config.cloudflare_device_limit())?;
         let read_public = || {

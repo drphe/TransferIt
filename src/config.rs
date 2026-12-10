@@ -159,15 +159,20 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").into()))
     };
     let base = PathBuf::from(base.context("Không tìm thấy thư mục cấu hình hệ điều hành")?);
-    migrate_data_dir(&base).context("Không chuyển được dữ liệu sang thư mục Tranferit")
+    migrate_data_dir(&base).context("Không chuyển được dữ liệu sang thư mục TransferIt")
 }
 
 fn migrate_data_dir(base: &Path) -> Result<PathBuf> {
-    let target = base.join("Tranferit");
-    let legacy = base.join("MiniWebDAV");
-    if target.is_dir() || !legacy.try_exists()? {
+    let target = base.join("TransferIt");
+    if target.is_dir() {
         return Ok(target);
     }
+    let legacy = [base.join("Tranferit"), base.join("MiniWebDAV")]
+        .into_iter()
+        .find(|candidate| candidate.try_exists().unwrap_or(false));
+    let Some(legacy) = legacy else {
+        return Ok(target);
+    };
 
     // Publish a complete copy while leaving the old installation's files available.
     let staging = tempfile::tempdir_in(base)?;
@@ -324,7 +329,7 @@ mod tests {
         fs::create_dir(legacy.join("old-connector"))?;
 
         let target = migrate_data_dir(fixture.path())?;
-        assert_eq!(target, fixture.path().join("Tranferit"));
+        assert_eq!(target, fixture.path().join("TransferIt"));
         let settings = target.join("settings-rust.json");
         let migrated: Config = serde_json::from_slice(&fs::read(&settings)?)?;
         assert_eq!(migrated.port, "5500");

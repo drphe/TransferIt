@@ -15,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use std::{env, fs};
 use tokio::runtime::Runtime;
 
-const APP_NAME: &str = "TranferIt";
+const APP_NAME: &str = "TransferIt";
 
 fn main() {
     if let Err(error) = run() {
@@ -43,7 +43,7 @@ fn run() -> Result<()> {
     }
     ensure!(
         mode == "--serve",
-        "Cách dùng: tranferit [--serve <config.json>]"
+        "Cách dùng: transferit [--serve <config.json>]"
     );
     let path = args.next().context("Thiếu đường dẫn cấu hình JSON")?;
     ensure!(args.next().is_none(), "Chỉ cần một đường dẫn cấu hình");
@@ -81,11 +81,11 @@ fn launch_desktop(in_tray: bool) -> Result<()> {
             .unwrap_or_default();
         let message = if cfg!(windows) {
             lang.text(
-                "TranferIt đang chạy. Hãy mở cửa sổ từ biểu tượng TranferIt trong khay hệ thống.",
-                "TranferIt is already running. Open it from the TranferIt icon in the system tray.",
+                "TransferIt đang chạy. Hãy mở cửa sổ từ biểu tượng TransferIt trong khay hệ thống.",
+                "TransferIt is already running. Open it from the TransferIt icon in the system tray.",
             )
         } else {
-            lang.text("TranferIt đang chạy.", "TranferIt is already running.")
+            lang.text("TransferIt đang chạy.", "TransferIt is already running.")
         };
         anyhow::bail!("{message}");
     }

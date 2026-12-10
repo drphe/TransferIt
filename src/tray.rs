@@ -33,7 +33,7 @@ use winreg::{
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MiniWebDAV Rust";
-const TRAY_CLASS: &str = "TranferitTray";
+const TRAY_CLASS: &str = "TransferItTray";
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SHOW_RECEIVED_MESSAGE: u32 = WM_APP + 2;
 
@@ -313,9 +313,9 @@ fn show_next_received(hwnd: HWND, state: &State) {
     set_notification_text(
         &mut data.szInfoTitle,
         if path.is_dir() {
-            lang.text("TranferIt · Đã nhận thư mục", "TranferIt · Folder received")
+            lang.text("TransferIt · Đã nhận thư mục", "TransferIt · Folder received")
         } else {
-            lang.text("TranferIt · Đã nhận tệp", "TranferIt · File received")
+            lang.text("TransferIt · Đã nhận tệp", "TransferIt · File received")
         },
     );
     set_notification_text(

@@ -24,7 +24,7 @@ impl Staged {
         let mut random = [0; 12];
         getrandom::fill(&mut random).map_err(|_| IO_ERROR)?;
         let temp = tempfile::Builder::new()
-            .prefix(".tranferit-folder-")
+            .prefix(".transferit-folder-")
             .tempdir_in(base)
             .map_err(|_| IO_ERROR)?;
         Ok(Self {

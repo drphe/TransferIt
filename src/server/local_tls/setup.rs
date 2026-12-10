@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use tokio::runtime::Runtime;
 
-pub(crate) const PAGE: &str = "/.tranferit-trust/";
-pub(in crate::server) const CERT: &str = "/.tranferit-trust/TranferIt-Local-CA.cer";
+pub(crate) const PAGE: &str = "/.transferit-trust/";
+pub(in crate::server) const CERT: &str = "/.transferit-trust/TransferIt-Local-CA.cer";
 
 #[derive(Clone)]
 pub(in crate::server) struct PublicAuthority {
@@ -44,7 +44,7 @@ impl PublicAuthority {
             ],
             format!(
                 r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin cậy HTTPS · TranferIt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin cậy HTTPS · TransferIt</title>
 <style>
 :root{{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}}
 body{{margin:0;background:Canvas;color:CanvasText}}
@@ -58,19 +58,19 @@ code{{word-break:break-all;font-size:.9em}}
 details{{margin-top:16px}}
 summary{{cursor:pointer;font-weight:700}}
 </style></head><body><main>
-<h1>Tin cậy HTTPS cho TranferIt</h1>
-<p>Tải chứng chỉ CA để thiết bị này xác minh máy chủ TranferIt trong mạng nội bộ.</p>
+<h1>Tin cậy HTTPS cho TransferIt</h1>
+<p>Tải chứng chỉ CA để thiết bị này xác minh máy chủ TransferIt trong mạng nội bộ.</p>
 <a href="{CERT}" download>Tải chứng chỉ (.cer)</a>
 <div class="fingerprint">SHA-256<code>{fingerprint}</code></div>
-<p>Trước khi cài, đối chiếu mã SHA-256 của tệp vừa tải với mã trong tab <strong>Kết nối</strong> trên máy chủ TranferIt.</p>
+<p>Trước khi cài, đối chiếu mã SHA-256 của tệp vừa tải với mã trong tab <strong>Kết nối</strong> trên máy chủ TransferIt.</p>
 <details open><summary>Windows</summary>
 <ol><li>Tính mã của tệp bằng PowerShell với <code>Get-FileHash -Algorithm SHA256</code> và đường dẫn tệp.</li>
-<li>Mở tệp <strong>TranferIt-Local-CA.cer</strong> rồi chọn <strong>Cài đặt chứng chỉ</strong>.</li>
+<li>Mở tệp <strong>TransferIt-Local-CA.cer</strong> rồi chọn <strong>Cài đặt chứng chỉ</strong>.</li>
 <li>Chọn <strong>Người dùng hiện tại</strong> và kho <strong>Trusted Root Certification Authorities</strong>. Xác nhận rồi mở lại địa chỉ HTTPS nội bộ.</li></ol>
 </details>
 <details><summary>iPhone và iPad</summary>
 <ol><li>Xác minh tệp rồi mở chứng chỉ để tải cấu hình. Cài cấu hình trong <strong>Cài đặt</strong>.</li>
-<li>Vào <strong>Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận</strong> và bật tin cậy cho CA TranferIt vừa cài.</li></ol>
+<li>Vào <strong>Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận</strong> và bật tin cậy cho CA TransferIt vừa cài.</li></ol>
 </details></main></body></html>"#
             ),
         ).into_response()
@@ -82,7 +82,7 @@ summary{{cursor:pointer;font-weight:700}}
                 (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
                 (
                     header::CONTENT_DISPOSITION,
-                    "attachment; filename=TranferIt-Local-CA.cer",
+                    "attachment; filename=TransferIt-Local-CA.cer",
                 ),
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

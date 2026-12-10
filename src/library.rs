@@ -194,9 +194,9 @@ pub fn render_shared(
 pub fn shared_not_found() -> Response {
     let html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Liên kết không khả dụng · TranferIt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Liên kết không khả dụng · TransferIt</title>
 <link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
-<body><header><span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</span>{THEME_CONTROLS}</header><main>
+<body><header><span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TransferIt</span>{THEME_CONTROLS}</header><main>
 <section class="empty"><h1>Liên kết chia sẻ không tồn tại hoặc đã hết hạn</h1><p style="margin-top:8px">Liên kết này đã hết hiệu lực sau khi máy chủ được làm mới hoặc tệp không còn tồn tại.</p></section>
 </main></body></html>"#
     );
@@ -323,7 +323,7 @@ fn render_internal(
         Progress::Working { paused: true, .. } => (false, "Chỉ mục đang tạm dừng."),
         Progress::Failed(_) => (
             false,
-            "Chưa thể lập chỉ mục. Thử cập nhật trong ứng dụng TranferIt.",
+            "Chưa thể lập chỉ mục. Thử cập nhật trong ứng dụng TransferIt.",
         ),
         _ => (false, "Chưa có chỉ mục tìm kiếm."),
     };
@@ -346,9 +346,9 @@ fn render_internal(
     let folder_modified = date(timestamp(metadata.modified()));
     let can_share = shared_token.is_none();
     let brand_html = if can_share {
-        format!(r#"<a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a>"#)
+        format!(r#"<a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TransferIt</a>"#)
     } else {
-        format!(r#"<span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</span>"#)
+        format!(r#"<span class="brand"><img src="{ICON_PATH}" alt="" width="26" height="26">TransferIt</span>"#)
     };
     let toolbar_share = if can_share {
         format!(r#"<button id="toolbar-share" type="button" class="share-btn toolbar-share" data-share-path="{url}">Chia sẻ</button>"#)
@@ -377,7 +377,7 @@ fn render_internal(
     };
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · TranferIt</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · TransferIt</title>
 <link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
 <body><header>{brand_html}<span>Thư viện tài liệu</span>{THEME_CONTROLS}</header><main class="library-page">
 <nav aria-label="Vị trí">{crumbs}</nav><section class="toolbar"><h1>{title}</h1>
@@ -556,9 +556,9 @@ pub fn landing<'a>(
     )).unwrap_or_default();
     let mut html = format!(
         r#"<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>TranferIt · Thư mục chia sẻ</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>TransferIt · Thư mục chia sẻ</title>
 <link rel="icon" href="{ICON_PATH}"><style>{STYLE}</style><script src="{SCRIPT_PATH}" defer></script></head>
-<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TranferIt</a>{THEME_CONTROLS}{trust}</header><main>
+<body><header><a class="brand" href="/"><img src="{ICON_PATH}" alt="" width="26" height="26">TransferIt</a>{THEME_CONTROLS}{trust}</header><main>
 <section class="toolbar"><div><h1>Thư mục chia sẻ</h1><p>{total} thư mục</p></div>
 <div class="views" aria-label="Chế độ hiển thị"><a href="/"{grid_current}>Lưới</a>
 <a href="/?view=table"{table_current}>Bảng</a></div></section>"#

@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const TARGET: SocketAddrV4 = SocketAddrV4::new(GROUP, PORT);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(3);
-const IPHONE_RECEIVER: &str = "_tranferit-recv._tcp.local.";
+const IPHONE_RECEIVER: &str = "_transferit-recv._tcp.local.";
 
 struct PhoneDiscovery {
     daemon: mdns_sd::ServiceDaemon,

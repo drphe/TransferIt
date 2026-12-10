@@ -193,8 +193,8 @@ impl Page {
                 "Customize appearance and startup behavior.",
             ),
             Self::About => lang.text(
-                "Tác giả và phiên bản TranferIt.",
-                "Author and TranferIt version.",
+                "Tác giả và phiên bản TransferIt.",
+                "Author and TransferIt version.",
             ),
         }
     }
@@ -1470,8 +1470,8 @@ impl App {
             );
             ui.label(
                 RichText::new(lang.text(
-                    "Chọn cách hiển thị cho cửa sổ TranferIt.",
-                    "Choose how the TranferIt window looks.",
+                    "Chọn cách hiển thị cho cửa sổ TransferIt.",
+                    "Choose how the TransferIt window looks.",
                 ))
                 .color(palette.muted),
             );
@@ -1536,8 +1536,8 @@ impl App {
                 }
                 ui.label(
                     RichText::new(lang.text(
-                        "Mở TranferIt trong khay hệ thống khi đăng nhập Windows.",
-                        "Open TranferIt in the system tray when you sign in to Windows.",
+                        "Mở TransferIt trong khay hệ thống khi đăng nhập Windows.",
+                        "Open TransferIt in the system tray when you sign in to Windows.",
                     ))
                     .color(palette.muted),
                 );
@@ -1555,8 +1555,8 @@ impl App {
                 .checkbox(
                     &mut start,
                     lang.text(
-                        "Tự khởi động máy chủ khi mở TranferIt",
-                        "Start the server when TranferIt opens",
+                        "Tự khởi động máy chủ khi mở TransferIt",
+                        "Start the server when TransferIt opens",
                     ),
                 )
                 .pointer()

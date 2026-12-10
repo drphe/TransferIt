@@ -50,7 +50,7 @@ impl SavedAuthority {
         let issuer = Issuer::new(params(&authority_key), authority_key);
         let mut leaf = CertificateParams::new(names)?;
         leaf.distinguished_name
-            .push(DnType::CommonName, "TranferIt LAN");
+            .push(DnType::CommonName, "TransferIt LAN");
         let now = OffsetDateTime::now_utc();
         leaf.not_before = now - Duration::days(1);
         leaf.not_after = now + Duration::days(365);
@@ -67,7 +67,7 @@ fn params(key: &KeyPair) -> CertificateParams {
     let digest = format!("{:X}", Sha256::digest(key.der_bytes()));
     params.distinguished_name.push(
         DnType::CommonName,
-        format!("TranferIt Local HTTPS {}", &digest[..12]),
+        format!("TransferIt Local HTTPS {}", &digest[..12]),
     );
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign];

@@ -3,7 +3,7 @@
     const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
     let theme = "system";
     try {
-        const saved = localStorage.getItem("tranferit-theme");
+        const saved = localStorage.getItem("transferit-theme");
         if (saved === "light" || saved === "dark") theme = saved;
     } catch { /* Theme remains available for this page. */ }
 
@@ -17,7 +17,7 @@
     for (const button of themeChoices) {
         button.addEventListener("click", () => {
             theme = button.dataset.themeChoice;
-            try { localStorage.setItem("tranferit-theme", theme); } catch { /* Keep the current theme. */ }
+            try { localStorage.setItem("transferit-theme", theme); } catch { /* Keep the current theme. */ }
             applyTheme();
         });
     }

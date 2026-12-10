@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use std::{io, path::PathBuf};
 use tokio::io::AsyncWriteExt;
 
-pub(super) const STAGING_PREFIX: &str = ".tranferit-upload-";
+pub(super) const STAGING_PREFIX: &str = ".transferit-upload-";
 
 pub(super) async fn put(
     share: &Mounted,
