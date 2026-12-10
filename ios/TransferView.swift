@@ -415,7 +415,7 @@ struct QRScanner: UIViewControllerRepresentable {
 
 final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let capture = AVCaptureSession()
-    private let queue = DispatchQueue(label: "app.tranferit.qr", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "app.transferit.qr", qos: .userInitiated)
     private let scanned: (String) -> Void
     private let onError: (String) -> Void
     private var layer: AVCaptureVideoPreviewLayer?

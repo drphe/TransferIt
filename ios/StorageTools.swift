@@ -6,7 +6,7 @@ import Photos
 enum StorageTools {
     static var cache: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("TranferItPreviews", isDirectory: true)
+            .appendingPathComponent("TransferItPreviews", isDirectory: true)
     }
 
     static func size(of folder: URL) -> Int64 {
@@ -190,7 +190,7 @@ enum CameraUpload {
                 monitor.pathUpdateHandler = nil
                 continuation.resume(returning: path.status == .satisfied)
             }
-            monitor.start(queue: DispatchQueue(label: "app.tranferit.wifi"))
+            monitor.start(queue: DispatchQueue(label: "app.transferit.wifi"))
         }
     }
 }

@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.8</string>
+	<string>1.3.9</string>
 	<key>CFBundleVersion</key>
-	<string>12</string>
+	<string>13</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -55,8 +55,8 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>app.tranferit.ios.refresh</string>
-		<string>app.tranferit.ios.processing</string>
+		<string>app.transferit.ios.refresh</string>
+		<string>app.transferit.ios.processing</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
@@ -71,7 +71,7 @@
 	<string>Quét mã QR để gửi tệp tới TransferIt trên máy tính.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_tranferit-recv._tcp</string>
+		<string>_transferit-recv._tcp</string>
 	</array>
 </dict>
 </plist>

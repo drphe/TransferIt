@@ -32,7 +32,7 @@ struct Account: Codable, Identifiable {
 enum AccountStore {
     static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "app.tranferit.ios.connection",
+         kSecAttrService as String: "app.transferit.ios.connection",
          kSecAttrAccount as String: "current"]
     }
 
@@ -77,7 +77,7 @@ func tr(_ key: String) -> String {
 }
 
 func failure(_ message: String) -> NSError {
-    NSError(domain: "TranferIt", code: 1, userInfo: [NSLocalizedDescriptionKey: tr(message)])
+    NSError(domain: "TransferIt", code: 1, userInfo: [NSLocalizedDescriptionKey: tr(message)])
 }
 
 final class DAVSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -235,7 +235,7 @@ struct LocalCertificate: Identifiable {
         let delegate = bootstrap ? DAVSessionDelegate(certificateHost: host) : DAVSessionDelegate(account)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let url = host.appendingPathComponent(".tranferit-trust").appendingPathComponent("TranferIt-Local-CA.cer")
+        let url = host.appendingPathComponent(".transferit-trust").appendingPathComponent("TransferIt-Local-CA.cer")
         let (stream, response) = try await session.bytes(from: url)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.mimeType == "application/x-x509-ca-cert" else { throw failure(tr("Máy chủ chưa cung cấp CA.")) }

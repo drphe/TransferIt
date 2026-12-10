@@ -52,7 +52,7 @@ final class PhoneReceiver: ObservableObject {
     private var pending: CheckedContinuation<Bool, Never>?
     private var ticket: Ticket?
     private var connections: [UUID: NWConnection] = [:]
-    private let queue = DispatchQueue(label: "app.tranferit.receiver", qos: .utility)
+    private let queue = DispatchQueue(label: "app.transferit.receiver", qos: .utility)
     private let fingerprint = UUID().uuidString
 
     @Published var downloadDirectory = FolderSync.downloadFolder(for: nil)
@@ -64,7 +64,7 @@ final class PhoneReceiver: ObservableObject {
             let params = NWParameters.tcp
             params.requiredInterfaceType = .wifi
             let server = try NWListener(using: params)
-            server.service = NWListener.Service(name: "TransferIt iPhone", type: "_tranferit-recv._tcp")
+            server.service = NWListener.Service(name: "TransferIt iPhone", type: "_transferit-recv._tcp")
             server.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
                     guard let self, self.listener === server else { return }

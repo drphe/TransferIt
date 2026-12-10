@@ -84,7 +84,7 @@
         INFOPLIST_FILE = Info.plist;
         IPHONEOS_DEPLOYMENT_TARGET = 16.0;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        PRODUCT_BUNDLE_IDENTIFIER = app.tranferit.ios;
+        PRODUCT_BUNDLE_IDENTIFIER = app.transferit.ios;
         PRODUCT_NAME = TranferIt;
         SDKROOT = iphoneos;
         SWIFT_VERSION = 5.0;
@@ -102,7 +102,7 @@
         INFOPLIST_FILE = Info.plist;
         IPHONEOS_DEPLOYMENT_TARGET = 16.0;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        PRODUCT_BUNDLE_IDENTIFIER = app.tranferit.ios;
+        PRODUCT_BUNDLE_IDENTIFIER = app.transferit.ios;
         PRODUCT_NAME = TranferIt;
         SDKROOT = iphoneos;
         SWIFT_COMPILATION_MODE = wholemodule;

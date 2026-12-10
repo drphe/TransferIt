@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 @main
 @MainActor
 struct TranferItApp: App {
-    static let refreshID = "app.tranferit.ios.refresh"
-    static let processingID = "app.tranferit.ios.processing"
+    static let refreshID = "app.transferit.ios.refresh"
+    static let processingID = "app.transferit.ios.processing"
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
     @AppStorage("theme") private var theme = "system"
@@ -286,7 +286,7 @@ final class AppModel: ObservableObject {
         jobID = id
         if !background {
             endBackgroundTaskIfNeeded()
-            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TranferItSync") { [weak self] in
+            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TransferItSync") { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.jobID == id else { return }
                     self.deferredRequest = request
